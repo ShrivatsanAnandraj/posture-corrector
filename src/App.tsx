@@ -14,11 +14,10 @@ import {
   StudentPosture,
   TrackingResponse,
 } from './types/posture';
+import { browserPoseTracker } from './utils/browserPoseTracker';
 import { generateSimulatedClassroom } from './utils/demoSimulator';
 import { drawPostureOverlay } from './utils/drawOverlay';
 
-// Default to local Python YOLOv8-Pose WebSocket server (works from https://*.vercel.app too).
-// Supports both WebSocket (ws://localhost:8000/ws/track) and HTTP (https://.../api/analyze).
 const DEFAULT_BACKEND_URL =
   import.meta.env.VITE_BACKEND_URL ||
   import.meta.env.VITE_BACKEND_WS_URL ||
@@ -58,6 +57,9 @@ export default function App() {
 
   const [backendUrl, setBackendUrl] = useState<string>(DEFAULT_BACKEND_URL);
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
+  const [browserAiReady, setBrowserAiReady] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
+
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -130,6 +132,7 @@ export default function App() {
     [maybeSpeakAlert]
   );
 
+  // Silently connect to optional Python YOLOv8-Pose server if available
   const connectBackend = useCallback(
     async (urlToUse?: string) => {
       const targetUrl = (urlToUse ?? backendUrl).trim();
@@ -162,7 +165,7 @@ export default function App() {
 
           ws.onerror = () => {
             inFlightRef.current = false;
-            setConnectionState('error');
+            setConnectionState('disconnected');
           };
 
           ws.onclose = () => {
@@ -172,12 +175,11 @@ export default function App() {
 
           wsRef.current = ws;
         } catch {
-          setConnectionState('error');
+          setConnectionState('disconnected');
         }
         return;
       }
 
-      // HTTP mode (Vercel Services default: /api/analyze + /api/health)
       try {
         setConnectionState('connecting');
         const res = await fetch(getHealthUrl(targetUrl), { method: 'GET' });
@@ -223,6 +225,7 @@ export default function App() {
       videoRef.current.srcObject = null;
     }
     setCameraActive(false);
+    setAiLoading(false);
     setStudents([]);
     setSummary(EMPTY_SUMMARY);
   }, []);
@@ -250,8 +253,20 @@ export default function App() {
         setCameraActive(true);
         refreshDevices();
 
-        if (connectionState !== 'connected') {
-          connectBackend();
+        // Automatically warm up built-in multi-person AI tracker so tracking starts instantly
+        if (!browserAiReady && connectionState !== 'connected') {
+          setAiLoading(true);
+          browserPoseTracker
+            .init()
+            .then(() => {
+              setBrowserAiReady(true);
+            })
+            .catch(() => {
+              // If WASM fails to load, user can still connect Python server
+            })
+            .finally(() => {
+              setAiLoading(false);
+            });
         }
       } catch (err) {
         const msg =
@@ -261,81 +276,119 @@ export default function App() {
         setCameraError(msg);
       }
     },
-    [selectedDeviceId, stopCamera, refreshDevices, connectionState, connectBackend]
+    [selectedDeviceId, stopCamera, refreshDevices, browserAiReady, connectionState]
   );
 
-  // Send frames to Python backend via WebSocket or HTTP POST (/api/analyze)
+  // Automatic tracking loop:
+  // Uses Python YOLOv8-Pose server if connected; otherwise automatically runs built-in multi-person AI.
   useEffect(() => {
     if (!cameraActive || demoMode) return;
 
-    if (!captureCanvasRef.current) {
-      captureCanvasRef.current = document.createElement('canvas');
+    if (connectionState === 'connected') {
+      if (!captureCanvasRef.current) {
+        captureCanvasRef.current = document.createElement('canvas');
+      }
+
+      const useWs = isWebSocketUrl(backendUrl);
+      const intervalMs = useWs ? 120 : 280;
+
+      const interval = window.setInterval(() => {
+        const video = videoRef.current;
+        const cap = captureCanvasRef.current;
+        if (!video || !cap) return;
+        if (inFlightRef.current || video.readyState < 2 || video.videoWidth === 0) return;
+
+        if (useWs) {
+          const ws = wsRef.current;
+          if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        }
+
+        const targetW = settings.highResClassroom ? 960 : 640;
+        const scale = Math.min(1, targetW / video.videoWidth);
+        cap.width = Math.round(video.videoWidth * scale);
+        cap.height = Math.round(video.videoHeight * scale);
+
+        const ctx = cap.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(video, 0, 0, cap.width, cap.height);
+        const image = cap.toDataURL('image/jpeg', 0.72);
+
+        const payload = JSON.stringify({
+          image,
+          sensitivity,
+          high_res: settings.highResClassroom,
+        });
+
+        inFlightRef.current = true;
+
+        if (useWs) {
+          wsRef.current?.send(payload);
+        } else {
+          fetch(backendUrl.trim(), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload,
+          })
+            .then(async (res) => {
+              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+              const parsed: TrackingResponse = await res.json();
+              if (!parsed.error && parsed.summary) {
+                handleTrackingResult(parsed);
+              }
+            })
+            .catch(() => {
+              setConnectionState('disconnected');
+            })
+            .finally(() => {
+              inFlightRef.current = false;
+            });
+        }
+      }, intervalMs);
+
+      return () => window.clearInterval(interval);
     }
 
-    const useWs = isWebSocketUrl(backendUrl);
-    const intervalMs = useWs ? 120 : 280;
+    // Built-in automatic multi-person AI tracking (no manual server needed)
+    let cancelled = false;
+    let rafId = 0;
+    let lastRun = 0;
 
-    const interval = window.setInterval(() => {
-      const video = videoRef.current;
-      const cap = captureCanvasRef.current;
-      if (!video || !cap) return;
-      if (inFlightRef.current || video.readyState < 2 || video.videoWidth === 0) return;
-
-      if (useWs) {
-        const ws = wsRef.current;
-        if (!ws || ws.readyState !== WebSocket.OPEN) return;
-      } else if (connectionState !== 'connected') {
-        return;
+    const runLoop = (ts: number) => {
+      if (cancelled) return;
+      if (ts - lastRun >= 100 && videoRef.current && browserAiReady) {
+        lastRun = ts;
+        const result = browserPoseTracker.detect(videoRef.current, sensitivity);
+        if (result) {
+          handleTrackingResult(result);
+        }
       }
+      rafId = window.requestAnimationFrame(runLoop);
+    };
 
-      const targetW = settings.highResClassroom ? 960 : 640;
-      const scale = Math.min(1, targetW / video.videoWidth);
-      cap.width = Math.round(video.videoWidth * scale);
-      cap.height = Math.round(video.videoHeight * scale);
-
-      const ctx = cap.getContext('2d');
-      if (!ctx) return;
-      ctx.drawImage(video, 0, 0, cap.width, cap.height);
-      const image = cap.toDataURL('image/jpeg', 0.72);
-
-      const payload = JSON.stringify({
-        image,
-        sensitivity,
-        high_res: settings.highResClassroom,
-      });
-
-      inFlightRef.current = true;
-
-      if (useWs) {
-        wsRef.current?.send(payload);
-      } else {
-        fetch(backendUrl.trim(), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: payload,
+    if (!browserAiReady) {
+      setAiLoading(true);
+      browserPoseTracker
+        .init()
+        .then(() => {
+          if (!cancelled) setBrowserAiReady(true);
         })
-          .then(async (res) => {
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const parsed: TrackingResponse = await res.json();
-            if (!parsed.error && parsed.summary) {
-              handleTrackingResult(parsed);
-            }
-          })
-          .catch(() => {
-            setConnectionState('error');
-          })
-          .finally(() => {
-            inFlightRef.current = false;
-          });
-      }
-    }, intervalMs);
+        .finally(() => {
+          if (!cancelled) setAiLoading(false);
+        });
+    } else {
+      rafId = window.requestAnimationFrame(runLoop);
+    }
 
-    return () => window.clearInterval(interval);
+    return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, [
     cameraActive,
     demoMode,
-    backendUrl,
     connectionState,
+    browserAiReady,
+    backendUrl,
     sensitivity,
     settings.highResClassroom,
     handleTrackingResult,
@@ -410,6 +463,7 @@ export default function App() {
       <Header
         connectionState={connectionState}
         demoMode={demoMode}
+        browserAiReady={browserAiReady}
         inferenceMs={inferenceMs}
       />
 
@@ -423,9 +477,9 @@ export default function App() {
               canvasRef={canvasRef}
               cameraActive={cameraActive}
               cameraError={cameraError}
+              aiLoading={aiLoading}
               demoMode={demoMode}
               demoStudentCount={demoStudentCount}
-              connectionState={connectionState}
               summary={summary}
               settings={settings}
               devices={devices}
@@ -483,7 +537,7 @@ export default function App() {
               </p>
             </div>
             <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700 ring-1 ring-indigo-200">
-              React + Python YOLOv8-Pose
+              React + Python YOLOv8-Pose + Auto AI
             </span>
           </div>
 
@@ -494,8 +548,8 @@ export default function App() {
                 1. Multi-Person Tracking (1 to 40+)
               </h3>
               <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                Python runs Ultralytics YOLOv8-Pose with ByteTrack to track 17 keypoints per
-                student simultaneously across the entire classroom.
+                Automatically detects up to 40 students in real time — using Python YOLOv8-Pose
+                when connected or the built-in multi-person AI engine directly in the browser.
               </p>
             </div>
 

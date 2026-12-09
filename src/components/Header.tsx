@@ -1,16 +1,18 @@
 import React from 'react';
-import { Activity, Cpu, ShieldCheck, Wifi, WifiOff } from 'lucide-react';
+import { Activity, Cpu, ShieldCheck, Wifi } from 'lucide-react';
 import { ConnectionState } from '../types/posture';
 
 interface HeaderProps {
   connectionState: ConnectionState;
   demoMode: boolean;
+  browserAiReady: boolean;
   inferenceMs: number;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   connectionState,
   demoMode,
+  browserAiReady,
   inferenceMs,
 }) => {
   const statusBadge = () => {
@@ -26,22 +28,22 @@ export const Header: React.FC<HeaderProps> = ({
       return (
         <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
           <Wifi className="h-3.5 w-3.5" />
-          Python AI Connected {inferenceMs > 0 ? `(${inferenceMs} ms)` : ''}
+          Python YOLOv8-Pose Active {inferenceMs > 0 ? `(${inferenceMs} ms)` : ''}
         </span>
       );
     }
-    if (connectionState === 'connecting') {
+    if (browserAiReady) {
       return (
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700 ring-1 ring-amber-200">
-          <Cpu className="h-3.5 w-3.5 animate-spin" />
-          Connecting to Python AI...
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
+          <Cpu className="h-3.5 w-3.5" />
+          AI Tracking Active {inferenceMs > 0 ? `(${inferenceMs} ms)` : ''}
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600 ring-1 ring-slate-200">
-        <WifiOff className="h-3.5 w-3.5 text-rose-500" />
-        Python Server Offline
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700 ring-1 ring-indigo-200">
+        <Cpu className="h-3.5 w-3.5" />
+        Auto AI Ready
       </span>
     );
   };
@@ -63,7 +65,7 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              Classroom Posture Monitor (1 to 40+ Students) — Python YOLOv8-Pose Tracking
+              Classroom Posture Monitor (1 to 40+ Students) — Automatic Real-Time AI Tracking
             </p>
           </div>
         </div>
