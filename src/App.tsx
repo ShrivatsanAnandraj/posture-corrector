@@ -17,12 +17,12 @@ import {
 import { generateSimulatedClassroom } from './utils/demoSimulator';
 import { drawPostureOverlay } from './utils/drawOverlay';
 
-// Default to same-origin Vercel Services route (/api/analyze).
-// Supports both HTTP (/api/analyze or https://.../api/analyze) and WebSocket (ws://.../ws/track).
+// Default to local Python YOLOv8-Pose WebSocket server (works from https://*.vercel.app too).
+// Supports both WebSocket (ws://localhost:8000/ws/track) and HTTP (https://.../api/analyze).
 const DEFAULT_BACKEND_URL =
   import.meta.env.VITE_BACKEND_URL ||
   import.meta.env.VITE_BACKEND_WS_URL ||
-  '/api/analyze';
+  'ws://localhost:8000/ws/track';
 
 const EMPTY_SUMMARY: PostureSummary = {
   total_students: 0,
