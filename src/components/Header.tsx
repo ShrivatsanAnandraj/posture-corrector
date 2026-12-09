@@ -1,29 +1,19 @@
 import React from 'react';
-import { Activity, Cpu, ShieldCheck, Wifi } from 'lucide-react';
+import { Cpu, ShieldCheck, Wifi } from 'lucide-react';
 import { ConnectionState } from '../types/posture';
 
 interface HeaderProps {
   connectionState: ConnectionState;
-  demoMode: boolean;
   browserAiReady: boolean;
   inferenceMs: number;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   connectionState,
-  demoMode,
   browserAiReady,
   inferenceMs,
 }) => {
   const statusBadge = () => {
-    if (demoMode) {
-      return (
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700 ring-1 ring-indigo-200">
-          <Activity className="h-3.5 w-3.5" />
-          Demo Mode
-        </span>
-      );
-    }
     if (connectionState === 'connected') {
       return (
         <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
@@ -36,14 +26,14 @@ export const Header: React.FC<HeaderProps> = ({
       return (
         <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
           <Cpu className="h-3.5 w-3.5" />
-          AI Tracking Active {inferenceMs > 0 ? `(${inferenceMs} ms)` : ''}
+          AI Tracking Ready {inferenceMs > 0 ? `(${inferenceMs} ms)` : ''}
         </span>
       );
     }
     return (
       <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700 ring-1 ring-indigo-200">
         <Cpu className="h-3.5 w-3.5" />
-        Auto AI Ready
+        Loading AI...
       </span>
     );
   };

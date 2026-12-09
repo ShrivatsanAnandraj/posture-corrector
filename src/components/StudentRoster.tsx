@@ -53,7 +53,7 @@ export const StudentRoster: React.FC<StudentRosterProps> = ({ students, alertLog
         {filtered.length === 0 ? (
           <div className="mt-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 py-8 text-center text-xs text-slate-500">
             {students.length === 0
-              ? 'No students detected yet. Click "Turn On Camera" or "Test 1–40 Students" above.'
+              ? 'No students detected yet. Click "Turn On Camera" above to start.'
               : 'No students match this filter.'}
           </div>
         ) : (

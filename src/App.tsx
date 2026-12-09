@@ -15,7 +15,6 @@ import {
   TrackingResponse,
 } from './types/posture';
 import { browserPoseTracker } from './utils/browserPoseTracker';
-import { generateSimulatedClassroom } from './utils/demoSimulator';
 import { drawPostureOverlay } from './utils/drawOverlay';
 
 const DEFAULT_BACKEND_URL =
@@ -30,7 +29,7 @@ const EMPTY_SUMMARY: PostureSummary = {
   bending_count: 0,
   class_posture_score: 100,
   alert_active: false,
-  alert_message: 'Waiting for students...',
+  alert_message: 'Waiting for students in camera view...',
 };
 
 function isWebSocketUrl(url: string): boolean {
@@ -64,9 +63,6 @@ export default function App() {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
-
-  const [demoMode, setDemoMode] = useState(false);
-  const [demoStudentCount, setDemoStudentCount] = useState(12);
 
   const [sensitivity, setSensitivity] = useState<Sensitivity>('balanced');
   const [settings, setSettings] = useState<OverlaySettings>({
@@ -132,7 +128,6 @@ export default function App() {
     [maybeSpeakAlert]
   );
 
-  // Silently connect to optional Python YOLOv8-Pose server if available
   const connectBackend = useCallback(
     async (urlToUse?: string) => {
       const targetUrl = (urlToUse ?? backendUrl).trim();
@@ -196,8 +191,22 @@ export default function App() {
     [backendUrl, handleTrackingResult]
   );
 
+  // Preload built-in multi-person AI model immediately on page load + check optional Python server
   useEffect(() => {
     connectBackend(DEFAULT_BACKEND_URL);
+    setAiLoading(true);
+    browserPoseTracker
+      .init()
+      .then(() => {
+        setBrowserAiReady(true);
+      })
+      .catch(() => {
+        // Fallback if offline
+      })
+      .finally(() => {
+        setAiLoading(false);
+      });
+
     return () => {
       wsRef.current?.close();
     };
@@ -225,7 +234,6 @@ export default function App() {
       videoRef.current.srcObject = null;
     }
     setCameraActive(false);
-    setAiLoading(false);
     setStudents([]);
     setSummary(EMPTY_SUMMARY);
   }, []);
@@ -233,7 +241,6 @@ export default function App() {
   const startCamera = useCallback(
     async (deviceIdOverride?: string) => {
       setCameraError(null);
-      setDemoMode(false);
       stopCamera();
 
       try {
@@ -253,20 +260,12 @@ export default function App() {
         setCameraActive(true);
         refreshDevices();
 
-        // Automatically warm up built-in multi-person AI tracker so tracking starts instantly
         if (!browserAiReady && connectionState !== 'connected') {
           setAiLoading(true);
           browserPoseTracker
             .init()
-            .then(() => {
-              setBrowserAiReady(true);
-            })
-            .catch(() => {
-              // If WASM fails to load, user can still connect Python server
-            })
-            .finally(() => {
-              setAiLoading(false);
-            });
+            .then(() => setBrowserAiReady(true))
+            .finally(() => setAiLoading(false));
         }
       } catch (err) {
         const msg =
@@ -279,10 +278,9 @@ export default function App() {
     [selectedDeviceId, stopCamera, refreshDevices, browserAiReady, connectionState]
   );
 
-  // Automatic tracking loop:
-  // Uses Python YOLOv8-Pose server if connected; otherwise automatically runs built-in multi-person AI.
+  // Automatic posture detection loop whenever camera is on
   useEffect(() => {
-    if (!cameraActive || demoMode) return;
+    if (!cameraActive) return;
 
     if (connectionState === 'connected') {
       if (!captureCanvasRef.current) {
@@ -348,7 +346,7 @@ export default function App() {
       return () => window.clearInterval(interval);
     }
 
-    // Built-in automatic multi-person AI tracking (no manual server needed)
+    // Automatic built-in multi-person posture detection
     let cancelled = false;
     let rafId = 0;
     let lastRun = 0;
@@ -365,17 +363,7 @@ export default function App() {
       rafId = window.requestAnimationFrame(runLoop);
     };
 
-    if (!browserAiReady) {
-      setAiLoading(true);
-      browserPoseTracker
-        .init()
-        .then(() => {
-          if (!cancelled) setBrowserAiReady(true);
-        })
-        .finally(() => {
-          if (!cancelled) setAiLoading(false);
-        });
-    } else {
+    if (browserAiReady) {
       rafId = window.requestAnimationFrame(runLoop);
     }
 
@@ -385,7 +373,6 @@ export default function App() {
     };
   }, [
     cameraActive,
-    demoMode,
     connectionState,
     browserAiReady,
     backendUrl,
@@ -393,19 +380,6 @@ export default function App() {
     settings.highResClassroom,
     handleTrackingResult,
   ]);
-
-  useEffect(() => {
-    if (!demoMode) return;
-    let tick = 0;
-    const runTick = () => {
-      tick += 1;
-      const simulated = generateSimulatedClassroom(demoStudentCount, tick);
-      handleTrackingResult(simulated);
-    };
-    runTick();
-    const timer = window.setInterval(runTick, 900);
-    return () => window.clearInterval(timer);
-  }, [demoMode, demoStudentCount, handleTrackingResult]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -427,7 +401,7 @@ export default function App() {
       ...settings,
       mirrorVideo: cameraActive ? settings.mirrorVideo : false,
     });
-  }, [students, settings, cameraActive, demoMode]);
+  }, [students, settings, cameraActive]);
 
   const handleCaptureSnapshot = () => {
     const overlay = canvasRef.current;
@@ -462,7 +436,6 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <Header
         connectionState={connectionState}
-        demoMode={demoMode}
         browserAiReady={browserAiReady}
         inferenceMs={inferenceMs}
       />
@@ -478,8 +451,6 @@ export default function App() {
               cameraActive={cameraActive}
               cameraError={cameraError}
               aiLoading={aiLoading}
-              demoMode={demoMode}
-              demoStudentCount={demoStudentCount}
               summary={summary}
               settings={settings}
               devices={devices}
@@ -490,17 +461,6 @@ export default function App() {
                 setSelectedDeviceId(id);
                 if (cameraActive) startCamera(id);
               }}
-              onToggleDemo={() => {
-                if (!demoMode) {
-                  stopCamera();
-                  setDemoMode(true);
-                } else {
-                  setDemoMode(false);
-                  setStudents([]);
-                  setSummary(EMPTY_SUMMARY);
-                }
-              }}
-              onChangeDemoCount={setDemoStudentCount}
               onToggleVoice={() =>
                 setSettings((prev) => ({ ...prev, voiceAlerts: !prev.voiceAlerts }))
               }
