@@ -46,14 +46,14 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         </div>
 
         <label className="mt-3 block text-xs font-medium text-slate-500">
-          Server WebSocket URL
+          API Endpoint (/api/analyze or ws://localhost:8000/ws/track)
         </label>
         <div className="mt-1.5 flex gap-2">
           <input
             type="text"
             value={backendUrl}
             onChange={(e) => onChangeBackendUrl(e.target.value)}
-            placeholder="ws://localhost:8000/ws/track"
+            placeholder="/api/analyze"
             className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
           />
           <button

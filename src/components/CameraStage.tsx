@@ -221,8 +221,9 @@ export const CameraStage: React.FC<CameraStageProps> = ({
               Camera is on — start the Python tracking server to begin posture detection
             </p>
             <p className="mt-1 text-slate-600">
-              Run <code className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-indigo-700">backend/start.bat</code> (or{' '}
-              <code className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-indigo-700">uvicorn main:app --port 8000</code>), then click{' '}
+              Run <code className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-indigo-700">vercel dev</code> (or{' '}
+              <code className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-indigo-700">backend/start.bat</code> with{' '}
+              <code className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-indigo-700">ws://localhost:8000/ws/track</code>), then click{' '}
               <strong>Connect</strong> on the right.
             </p>
           </div>

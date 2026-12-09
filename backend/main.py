@@ -56,6 +56,7 @@ async def warmup_model() -> None:
 
 @app.get("/")
 @app.get("/health")
+@app.get("/api/health")
 async def health() -> dict:
     analyzer = get_analyzer()
     return {

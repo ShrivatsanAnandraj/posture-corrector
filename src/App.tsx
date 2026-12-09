@@ -17,8 +17,12 @@ import {
 import { generateSimulatedClassroom } from './utils/demoSimulator';
 import { drawPostureOverlay } from './utils/drawOverlay';
 
-const DEFAULT_WS_URL =
-  import.meta.env.VITE_BACKEND_WS_URL || 'ws://localhost:8000/ws/track';
+// Default to same-origin Vercel Services route (/api/analyze).
+// Supports both HTTP (/api/analyze or https://.../api/analyze) and WebSocket (ws://.../ws/track).
+const DEFAULT_BACKEND_URL =
+  import.meta.env.VITE_BACKEND_URL ||
+  import.meta.env.VITE_BACKEND_WS_URL ||
+  '/api/analyze';
 
 const EMPTY_SUMMARY: PostureSummary = {
   total_students: 0,
@@ -30,6 +34,18 @@ const EMPTY_SUMMARY: PostureSummary = {
   alert_message: 'Waiting for students...',
 };
 
+function isWebSocketUrl(url: string): boolean {
+  return /^wss?:\/\//i.test(url.trim());
+}
+
+function getHealthUrl(endpointUrl: string): string {
+  const trimmed = endpointUrl.trim();
+  if (trimmed.endsWith('/api/analyze')) {
+    return trimmed.replace(/\/api\/analyze$/, '/api/health');
+  }
+  return '/api/health';
+}
+
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -40,7 +56,7 @@ export default function App() {
   const lastSpokenRef = useRef(0);
   const lastLoggedRef = useRef(0);
 
-  const [backendUrl, setBackendUrl] = useState<string>(DEFAULT_WS_URL);
+  const [backendUrl, setBackendUrl] = useState<string>(DEFAULT_BACKEND_URL);
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -114,55 +130,72 @@ export default function App() {
     [maybeSpeakAlert]
   );
 
-  const connectWebSocket = useCallback(
-    (urlToUse?: string) => {
+  const connectBackend = useCallback(
+    async (urlToUse?: string) => {
       const targetUrl = (urlToUse ?? backendUrl).trim();
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
       }
 
+      if (isWebSocketUrl(targetUrl)) {
+        try {
+          setConnectionState('connecting');
+          const ws = new WebSocket(targetUrl);
+
+          ws.onopen = () => {
+            setConnectionState('connected');
+            inFlightRef.current = false;
+          };
+
+          ws.onmessage = (event) => {
+            inFlightRef.current = false;
+            try {
+              const parsed: TrackingResponse = JSON.parse(event.data);
+              if (!parsed.error && parsed.summary) {
+                handleTrackingResult(parsed);
+              }
+            } catch {
+              // Ignore malformed JSON frames
+            }
+          };
+
+          ws.onerror = () => {
+            inFlightRef.current = false;
+            setConnectionState('error');
+          };
+
+          ws.onclose = () => {
+            inFlightRef.current = false;
+            setConnectionState('disconnected');
+          };
+
+          wsRef.current = ws;
+        } catch {
+          setConnectionState('error');
+        }
+        return;
+      }
+
+      // HTTP mode (Vercel Services default: /api/analyze + /api/health)
       try {
         setConnectionState('connecting');
-        const ws = new WebSocket(targetUrl);
-
-        ws.onopen = () => {
+        const res = await fetch(getHealthUrl(targetUrl), { method: 'GET' });
+        if (res.ok) {
           setConnectionState('connected');
           inFlightRef.current = false;
-        };
-
-        ws.onmessage = (event) => {
-          inFlightRef.current = false;
-          try {
-            const parsed: TrackingResponse = JSON.parse(event.data);
-            if (!parsed.error && parsed.summary) {
-              handleTrackingResult(parsed);
-            }
-          } catch {
-            // Ignore malformed JSON frames
-          }
-        };
-
-        ws.onerror = () => {
-          inFlightRef.current = false;
-          setConnectionState('error');
-        };
-
-        ws.onclose = () => {
-          inFlightRef.current = false;
+        } else {
           setConnectionState('disconnected');
-        };
-
-        wsRef.current = ws;
+        }
       } catch {
-        setConnectionState('error');
+        setConnectionState('disconnected');
       }
     },
     [backendUrl, handleTrackingResult]
   );
 
   useEffect(() => {
-    connectWebSocket(DEFAULT_WS_URL);
+    connectBackend(DEFAULT_BACKEND_URL);
     return () => {
       wsRef.current?.close();
     };
@@ -217,8 +250,8 @@ export default function App() {
         setCameraActive(true);
         refreshDevices();
 
-        if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-          connectWebSocket();
+        if (connectionState !== 'connected') {
+          connectBackend();
         }
       } catch (err) {
         const msg =
@@ -228,9 +261,10 @@ export default function App() {
         setCameraError(msg);
       }
     },
-    [selectedDeviceId, stopCamera, refreshDevices, connectWebSocket]
+    [selectedDeviceId, stopCamera, refreshDevices, connectionState, connectBackend]
   );
 
+  // Send frames to Python backend via WebSocket or HTTP POST (/api/analyze)
   useEffect(() => {
     if (!cameraActive || demoMode) return;
 
@@ -238,12 +272,21 @@ export default function App() {
       captureCanvasRef.current = document.createElement('canvas');
     }
 
+    const useWs = isWebSocketUrl(backendUrl);
+    const intervalMs = useWs ? 120 : 280;
+
     const interval = window.setInterval(() => {
       const video = videoRef.current;
-      const ws = wsRef.current;
       const cap = captureCanvasRef.current;
-      if (!video || !cap || !ws || ws.readyState !== WebSocket.OPEN) return;
+      if (!video || !cap) return;
       if (inFlightRef.current || video.readyState < 2 || video.videoWidth === 0) return;
+
+      if (useWs) {
+        const ws = wsRef.current;
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      } else if (connectionState !== 'connected') {
+        return;
+      }
 
       const targetW = settings.highResClassroom ? 960 : 640;
       const scale = Math.min(1, targetW / video.videoWidth);
@@ -255,18 +298,48 @@ export default function App() {
       ctx.drawImage(video, 0, 0, cap.width, cap.height);
       const image = cap.toDataURL('image/jpeg', 0.72);
 
+      const payload = JSON.stringify({
+        image,
+        sensitivity,
+        high_res: settings.highResClassroom,
+      });
+
       inFlightRef.current = true;
-      ws.send(
-        JSON.stringify({
-          image,
-          sensitivity,
-          high_res: settings.highResClassroom,
+
+      if (useWs) {
+        wsRef.current?.send(payload);
+      } else {
+        fetch(backendUrl.trim(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
         })
-      );
-    }, 120);
+          .then(async (res) => {
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const parsed: TrackingResponse = await res.json();
+            if (!parsed.error && parsed.summary) {
+              handleTrackingResult(parsed);
+            }
+          })
+          .catch(() => {
+            setConnectionState('error');
+          })
+          .finally(() => {
+            inFlightRef.current = false;
+          });
+      }
+    }, intervalMs);
 
     return () => window.clearInterval(interval);
-  }, [cameraActive, demoMode, sensitivity, settings.highResClassroom]);
+  }, [
+    cameraActive,
+    demoMode,
+    backendUrl,
+    connectionState,
+    sensitivity,
+    settings.highResClassroom,
+    handleTrackingResult,
+  ]);
 
   useEffect(() => {
     if (!demoMode) return;
@@ -388,7 +461,7 @@ export default function App() {
               sensitivity={sensitivity}
               settings={settings}
               onChangeBackendUrl={setBackendUrl}
-              onReconnect={() => connectWebSocket()}
+              onReconnect={() => connectBackend()}
               onChangeSensitivity={setSensitivity}
               onUpdateSettings={(partial) =>
                 setSettings((prev) => ({ ...prev, ...partial }))
