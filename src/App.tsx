@@ -54,7 +54,7 @@ export default function App() {
   const lastSpokenRef = useRef(0);
   const lastLoggedRef = useRef(0);
 
-  const [backendUrl, setBackendUrl] = useState<string>(DEFAULT_BACKEND_URL);
+  const [backendUrl] = useState<string>(DEFAULT_BACKEND_URL);
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
   const [browserAiReady, setBrowserAiReady] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
@@ -470,12 +470,8 @@ export default function App() {
 
           <div className="lg:col-span-4">
             <ControlPanel
-              backendUrl={backendUrl}
-              connectionState={connectionState}
               sensitivity={sensitivity}
               settings={settings}
-              onChangeBackendUrl={setBackendUrl}
-              onReconnect={() => connectBackend()}
               onChangeSensitivity={setSensitivity}
               onUpdateSettings={(partial) =>
                 setSettings((prev) => ({ ...prev, ...partial }))
