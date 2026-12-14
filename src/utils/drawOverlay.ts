@@ -49,9 +49,9 @@ export function drawPostureOverlay(
   if (!students.length) return;
 
   const denseClassroom = students.length > 12;
-  const lineWidth = denseClassroom ? 1.8 : 2.5;
-  const jointRadius = denseClassroom ? 2.5 : 3.8;
-  const fontSize = denseClassroom ? 10 : 12;
+  const lineWidth = denseClassroom ? 2.2 : 3.2;
+  const jointRadius = denseClassroom ? 2.8 : 4.2;
+  const fontSize = denseClassroom ? 11 : 13;
 
   for (const student of students) {
     const palette = STATUS_COLORS[student.status];
@@ -77,7 +77,7 @@ export function drawPostureOverlay(
       ctx.strokeRect(x1, y1, bw, bh);
 
       // Corner brackets for clean AI HUD feel
-      const corner = Math.max(6, Math.min(18, bw * 0.18, bh * 0.18));
+      const corner = Math.max(10, Math.min(26, bw * 0.2, bh * 0.2));
       ctx.lineWidth = lineWidth + 1;
       ctx.beginPath();
       // Top-left

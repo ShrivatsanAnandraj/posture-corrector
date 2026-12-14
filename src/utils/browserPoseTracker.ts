@@ -1,4 +1,9 @@
-import { FilesetResolver, NormalizedLandmark, PoseLandmarker } from '@mediapipe/tasks-vision';
+import {
+  FilesetResolver,
+  Landmark,
+  NormalizedLandmark,
+  PoseLandmarker,
+} from '@mediapipe/tasks-vision';
 import {
   PostureStatus,
   Sensitivity,
@@ -8,7 +13,6 @@ import {
 } from '../types/posture';
 
 const WASM_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm';
-// Full model is dramatically more accurate than lite and avoids ghost detections on hair/clothes
 const MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
 
@@ -38,65 +42,102 @@ const SENSITIVITY_PRESETS: Record<
   {
     neckDropEnter: number;
     neckDropExit: number;
+    forwardPitch3DEnter: number;
+    forwardPitch3DExit: number;
+    torsoPitch3DEnter: number;
+    torsoPitch3DExit: number;
     shoulderTiltEnter: number;
     shoulderTiltExit: number;
     headRollEnter: number;
     headRollExit: number;
-    torsoLeanEnter: number;
-    torsoLeanExit: number;
+    lateralShiftEnter: number;
+    lateralShiftExit: number;
     headAngleEnter: number;
     headAngleExit: number;
+    torsoLeanEnter: number;
+    torsoLeanExit: number;
     confirmBadFrames: number;
     confirmGoodFrames: number;
   }
 > = {
   relaxed: {
-    neckDropEnter: 0.28,
-    neckDropExit: 0.33,
-    shoulderTiltEnter: 14.0,
-    shoulderTiltExit: 10.5,
-    headRollEnter: 19.0,
-    headRollExit: 14.0,
-    torsoLeanEnter: 20.0,
-    torsoLeanExit: 15.0,
-    headAngleEnter: 24.0,
-    headAngleExit: 18.0,
-    confirmBadFrames: 6,
-    confirmGoodFrames: 4,
+    neckDropEnter: 0.31,
+    neckDropExit: 0.35,
+    forwardPitch3DEnter: 36.0,
+    forwardPitch3DExit: 29.0,
+    torsoPitch3DEnter: 27.0,
+    torsoPitch3DExit: 21.0,
+    shoulderTiltEnter: 12.0,
+    shoulderTiltExit: 8.5,
+    headRollEnter: 16.0,
+    headRollExit: 12.0,
+    lateralShiftEnter: 0.24,
+    lateralShiftExit: 0.17,
+    headAngleEnter: 21.0,
+    headAngleExit: 15.5,
+    torsoLeanEnter: 19.0,
+    torsoLeanExit: 14.0,
+    confirmBadFrames: 5,
+    confirmGoodFrames: 3,
   },
   balanced: {
-    neckDropEnter: 0.36,
-    neckDropExit: 0.40,
-    shoulderTiltEnter: 9.0,
-    shoulderTiltExit: 6.5,
-    headRollEnter: 13.0,
-    headRollExit: 9.0,
-    torsoLeanEnter: 14.0,
-    torsoLeanExit: 10.0,
-    headAngleEnter: 17.0,
-    headAngleExit: 12.5,
-    confirmBadFrames: 4,
+    neckDropEnter: 0.40,
+    neckDropExit: 0.44,
+    forwardPitch3DEnter: 28.0,
+    forwardPitch3DExit: 22.0,
+    torsoPitch3DEnter: 20.0,
+    torsoPitch3DExit: 15.0,
+    shoulderTiltEnter: 7.5,
+    shoulderTiltExit: 5.0,
+    headRollEnter: 10.5,
+    headRollExit: 7.5,
+    lateralShiftEnter: 0.16,
+    lateralShiftExit: 0.11,
+    headAngleEnter: 14.0,
+    headAngleExit: 10.0,
+    torsoLeanEnter: 13.0,
+    torsoLeanExit: 9.0,
+    confirmBadFrames: 3,
     confirmGoodFrames: 3,
   },
   strict: {
-    neckDropEnter: 0.44,
-    neckDropExit: 0.47,
-    shoulderTiltEnter: 5.5,
-    shoulderTiltExit: 3.5,
-    headRollEnter: 8.0,
-    headRollExit: 5.0,
-    torsoLeanEnter: 9.0,
-    torsoLeanExit: 6.0,
-    headAngleEnter: 11.0,
-    headAngleExit: 7.5,
-    confirmBadFrames: 3,
+    neckDropEnter: 0.48,
+    neckDropExit: 0.51,
+    forwardPitch3DEnter: 22.0,
+    forwardPitch3DExit: 17.0,
+    torsoPitch3DEnter: 14.0,
+    torsoPitch3DExit: 10.0,
+    shoulderTiltEnter: 4.0,
+    shoulderTiltExit: 2.5,
+    headRollEnter: 6.0,
+    headRollExit: 4.0,
+    lateralShiftEnter: 0.10,
+    lateralShiftExit: 0.06,
+    headAngleEnter: 8.5,
+    headAngleExit: 5.5,
+    torsoLeanEnter: 8.0,
+    torsoLeanExit: 5.0,
+    confirmBadFrames: 2,
     confirmGoodFrames: 3,
   },
 };
 
+interface RawMetrics {
+  neckDrop: number | null;
+  forwardPitch3D: number | null;
+  torsoPitch3D: number | null;
+  shoulderTilt: number | null;
+  headRoll: number | null;
+  lateralShift: number | null;
+  torsoLean: number | null;
+  headAngle: number | null;
+}
+
 interface RawDetection {
   keypoints: [number, number, number][];
-  bbox: [number, number, number, number];
+  worldPose: Landmark[] | null;
+  tightBbox: [number, number, number, number];
+  displayBbox: [number, number, number, number];
   shoulderCenter: [number, number];
   shoulderWidth: number;
   confidence: number;
@@ -109,13 +150,7 @@ interface TrackedStudentState {
   bbox: [number, number, number, number];
   shoulderCenter: [number, number];
   shoulderWidth: number;
-  smoothMetrics: {
-    neckDrop: number | null;
-    shoulderTilt: number | null;
-    headRoll: number | null;
-    torsoLean: number | null;
-    headAngle: number | null;
-  };
+  smoothMetrics: RawMetrics;
   confirmedStatus: PostureStatus;
   confirmedReason: string;
   confirmedScore: number;
@@ -125,11 +160,11 @@ interface TrackedStudentState {
   missedFrames: number;
 }
 
-const EMA_KP_ALPHA = 0.42;       // Smooths keypoint jitter while staying snappy
-const EMA_METRIC_ALPHA = 0.40;   // Responsive metric smoothing
-const CONFIRM_SWITCH_FRAMES = 5; // Prevents orange <-> red flicker
-const MIN_SEEN_FRAMES = 3;       // Must appear in 3 consecutive frames to count as a real student
-const MAX_MISSED_FRAMES = 4;     // Grace period so a student doesn't blink out for 1 frame
+const EMA_KP_ALPHA = 0.45;
+const EMA_METRIC_ALPHA = 0.45;
+const CONFIRM_SWITCH_FRAMES = 4;
+const MIN_SEEN_FRAMES = 3;
+const MAX_MISSED_FRAMES = 4;
 
 function ema(prev: number | null, next: number | null, alpha: number): number | null {
   if (next === null) return prev;
@@ -162,9 +197,13 @@ function computeIoU(
 }
 
 /**
- * Validates a raw MediaPipe pose and rejects false positives (hair, clothes, chairs, partial noise).
+ * Validates a raw MediaPipe pose, rejects ghost detections (hair/clothes/chairs),
+ * and computes a generous, easy-to-read student bounding box.
  */
-function parseValidDetection(pose: NormalizedLandmark[]): RawDetection | null {
+function parseValidDetection(
+  pose: NormalizedLandmark[],
+  worldPose: Landmark[] | null
+): RawDetection | null {
   if (!pose || pose.length < 25) return null;
 
   const ls = pose[11];
@@ -181,7 +220,6 @@ function parseValidDetection(pose: NormalizedLandmark[]): RawDetection | null {
   const leVis = le?.visibility ?? 0;
   const reVis = re?.visibility ?? 0;
 
-  // 1. Require strong upper-body evidence: both shoulders visible + at least one head landmark
   const hasBothShoulders = lsVis >= 0.55 && rsVis >= 0.55;
   const hasOneStrongShoulder = (lsVis >= 0.70 || rsVis >= 0.70) && noseVis >= 0.65;
   const hasHead = noseVis >= 0.55 || leVis >= 0.55 || reVis >= 0.55;
@@ -189,7 +227,6 @@ function parseValidDetection(pose: NormalizedLandmark[]): RawDetection | null {
     return null;
   }
 
-  // 2. Shoulder coordinates must be inside the visible frame
   const lsInFrame = ls.x >= 0.0 && ls.x <= 1.0 && ls.y >= 0.0 && ls.y <= 0.98;
   const rsInFrame = rs.x >= 0.0 && rs.x <= 1.0 && rs.y >= 0.0 && rs.y <= 0.98;
   if (!lsInFrame && !rsInFrame) return null;
@@ -198,29 +235,26 @@ function parseValidDetection(pose: NormalizedLandmark[]): RawDetection | null {
   const shCenterY = hasBothShoulders ? (ls.y + rs.y) / 2 : lsVis >= rsVis ? ls.y : rs.y;
   const shWidth = hasBothShoulders ? Math.hypot(rs.x - ls.x, rs.y - ls.y) : 0.08;
 
-  // 3. Reject tiny noise detections (e.g. hair tufts, shirt collars, background objects)
   if (hasBothShoulders && shWidth < 0.035) {
     return null;
   }
 
-  // 4. Anatomical sanity: head should not be absurdly far below shoulders
   const headY = noseVis >= 0.5 ? nose.y : leVis >= reVis ? le.y : re.y;
   if (headY - shCenterY > Math.max(0.18, shWidth * 0.9)) {
     return null;
   }
 
-  // 5. Check whether hips are genuinely visible inside the frame (NOT off-screen guesses!)
-  const lhValid = (lh?.visibility ?? 0) >= 0.65 && lh.y > shCenterY + 0.06 && lh.y <= 0.95 && lh.x >= 0 && lh.x <= 1;
-  const rhValid = (rh?.visibility ?? 0) >= 0.65 && rh.y > shCenterY + 0.06 && rh.y <= 0.95 && rh.x >= 0 && rh.x <= 1;
+  const lhValid =
+    (lh?.visibility ?? 0) >= 0.65 && lh.y > shCenterY + 0.06 && lh.y <= 0.95 && lh.x >= 0 && lh.x <= 1;
+  const rhValid =
+    (rh?.visibility ?? 0) >= 0.65 && rh.y > shCenterY + 0.06 && rh.y <= 0.95 && rh.x >= 0 && rh.x <= 1;
   const hipsInFrame = lhValid && rhValid;
 
-  // Build COCO 17 keypoints (zero out off-screen/low-confidence landmarks so they aren't drawn or clamped!)
   const keypoints: [number, number, number][] = MP_TO_COCO.map((mpIdx, cocoIdx) => {
     const lm = pose[mpIdx];
     if (!lm) return [0, 0, 0];
     const vis = lm.visibility ?? 0;
     const inFrame = lm.x >= -0.02 && lm.x <= 1.02 && lm.y >= -0.02 && lm.y <= 0.98;
-    // Lower body (hips/knees/ankles) requires higher confidence and must be inside the frame
     const minVis = cocoIdx >= 11 ? 0.62 : 0.45;
     if (vis < minVis || !inFrame) {
       return [0, 0, 0];
@@ -232,7 +266,6 @@ function parseValidDetection(pose: NormalizedLandmark[]): RawDetection | null {
     ];
   });
 
-  // Compute tight bounding box from valid upper-body & visible landmarks
   let minX = 1;
   let minY = 1;
   let maxX = 0;
@@ -259,18 +292,25 @@ function parseValidDetection(pose: NormalizedLandmark[]): RawDetection | null {
   const rawH = maxY - minY;
   if (rawW < 0.04 || rawH < 0.07) return null;
 
-  const padX = Math.max(0.025, rawW * 0.16);
-  const padY = Math.max(0.035, rawH * 0.14);
-  const bbox: [number, number, number, number] = [
-    Number(Math.max(0, minX - padX).toFixed(4)),
-    Number(Math.max(0, minY - padY).toFixed(4)),
-    Number(Math.min(1, maxX + padX).toFixed(4)),
-    Number(Math.min(1, maxY + padY).toFixed(4)),
+  // Tight inner bbox used strictly for NMS deduplication so adjacent students don't merge
+  const tightBbox: [number, number, number, number] = [minX, minY, maxX, maxY];
+
+  // Bigger, generous visual student box that cleanly frames head, hair, shoulders, and upper torso
+  const padX = Math.max(0.055, rawW * 0.34, shWidth * 0.45);
+  const padTop = Math.max(0.085, rawH * 0.45, shWidth * 0.42);
+  const padBottom = Math.max(0.085, rawH * 0.32, shWidth * 0.45);
+  const displayBbox: [number, number, number, number] = [
+    Number(Math.max(0.01, minX - padX).toFixed(4)),
+    Number(Math.max(0.01, minY - padTop).toFixed(4)),
+    Number(Math.min(0.99, maxX + padX).toFixed(4)),
+    Number(Math.min(0.99, maxY + padBottom).toFixed(4)),
   ];
 
   return {
     keypoints,
-    bbox,
+    worldPose,
+    tightBbox,
+    displayBbox,
     shoulderCenter: [shCenterX, shCenterY],
     shoulderWidth: shWidth,
     confidence: avgConf,
@@ -279,7 +319,7 @@ function parseValidDetection(pose: NormalizedLandmark[]): RawDetection | null {
 }
 
 /**
- * Removes duplicate/ghost poses overlapping on the same person (e.g. hair or clothes).
+ * Removes duplicate/ghost poses overlapping on the same person (hair/clothes) using tight boxes.
  */
 function deduplicateDetections(detections: RawDetection[]): RawDetection[] {
   const sorted = [...detections].sort((a, b) => b.confidence - a.confidence);
@@ -288,26 +328,25 @@ function deduplicateDetections(detections: RawDetection[]): RawDetection[] {
   for (const cand of sorted) {
     let isDuplicate = false;
     for (const existing of kept) {
-      const iou = computeIoU(cand.bbox, existing.bbox);
+      const iou = computeIoU(cand.tightBbox, existing.tightBbox);
       const centerDist = Math.hypot(
         cand.shoulderCenter[0] - existing.shoulderCenter[0],
         cand.shoulderCenter[1] - existing.shoulderCenter[1]
       );
       const minShW = Math.max(0.05, Math.min(cand.shoulderWidth, existing.shoulderWidth));
 
-      // Also check if candidate bbox is mostly contained inside existing person's bbox
-      const ix1 = Math.max(cand.bbox[0], existing.bbox[0]);
-      const iy1 = Math.max(cand.bbox[1], existing.bbox[1]);
-      const ix2 = Math.min(cand.bbox[2], existing.bbox[2]);
-      const iy2 = Math.min(cand.bbox[3], existing.bbox[3]);
+      const ix1 = Math.max(cand.tightBbox[0], existing.tightBbox[0]);
+      const iy1 = Math.max(cand.tightBbox[1], existing.tightBbox[1]);
+      const ix2 = Math.min(cand.tightBbox[2], existing.tightBbox[2]);
+      const iy2 = Math.min(cand.tightBbox[3], existing.tightBbox[3]);
       const interArea = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
       const candArea = Math.max(
         1e-6,
-        (cand.bbox[2] - cand.bbox[0]) * (cand.bbox[3] - cand.bbox[1])
+        (cand.tightBbox[2] - cand.tightBbox[0]) * (cand.tightBbox[3] - cand.tightBbox[1])
       );
       const containment = interArea / candArea;
 
-      if (iou > 0.32 || containment > 0.55 || centerDist < minShW * 0.75) {
+      if (iou > 0.30 || containment > 0.55 || centerDist < minShW * 0.75) {
         isDuplicate = true;
         break;
       }
@@ -320,18 +359,17 @@ function deduplicateDetections(detections: RawDetection[]): RawDetection[] {
   return kept;
 }
 
+/**
+ * Extracts BOTH 2D image-space AND 3D world-space (Z-depth) posture metrics.
+ * Using 3D worldLandmarks catches forward bending/slouching toward the camera immediately!
+ */
 function extractRawMetrics(
   kps: [number, number, number][],
+  worldPose: Landmark[] | null,
   aspectRatio: number,
   hipsInFrame: boolean
-): {
-  neckDrop: number | null;
-  shoulderTilt: number | null;
-  headRoll: number | null;
-  torsoLean: number | null;
-  headAngle: number | null;
-} {
-  const valid = (idx: number, minConf = 0.50) =>
+): RawMetrics {
+  const valid = (idx: number, minConf = 0.48) =>
     kps[idx] && kps[idx][2] >= minConf && (kps[idx][0] > 0 || kps[idx][1] > 0);
 
   const px = (idx: number) => kps[idx][0] * aspectRatio;
@@ -348,13 +386,25 @@ function extractRawMetrics(
   const hasNose = valid(0);
 
   let neckDrop: number | null = null;
+  let forwardPitch3D: number | null = null;
+  let torsoPitch3D: number | null = null;
   let shoulderTilt: number | null = null;
   let headRoll: number | null = null;
+  let lateralShift: number | null = null;
   let torsoLean: number | null = null;
   let headAngle: number | null = null;
 
   if (!hasLs && !hasRs) {
-    return { neckDrop, shoulderTilt, headRoll, torsoLean, headAngle };
+    return {
+      neckDrop,
+      forwardPitch3D,
+      torsoPitch3D,
+      shoulderTilt,
+      headRoll,
+      lateralShift,
+      torsoLean,
+      headAngle,
+    };
   }
 
   let shX: number;
@@ -367,7 +417,7 @@ function extractRawMetrics(
     shWidth = Math.hypot(px(6) - px(5), py(6) - py(5));
     const dxSh = Math.abs(px(6) - px(5));
     const dySh = Math.abs(py(6) - py(5));
-    if (dxSh > 0.02) {
+    if (dxSh > 0.015) {
       shoulderTilt = (Math.atan2(dySh, dxSh) * 180) / Math.PI;
     }
   } else {
@@ -376,30 +426,30 @@ function extractRawMetrics(
     shY = py(idx);
   }
 
-  // Head lateral roll (tilting head left/right): use eyes first (sharpest), fallback to ears
+  // Eye-to-eye / ear-to-ear lateral head tilt
   if (hasLEye && hasREye) {
     const dxEye = Math.abs(px(2) - px(1));
     const dyEye = Math.abs(py(2) - py(1));
-    if (dxEye > 0.01) {
+    if (dxEye > 0.008) {
       headRoll = (Math.atan2(dyEye, dxEye) * 180) / Math.PI;
     }
   } else if (hasLe && hasRe) {
     const dxEar = Math.abs(px(4) - px(3));
     const dyEar = Math.abs(py(4) - py(3));
-    if (dxEar > 0.015) {
+    if (dxEar > 0.012) {
       headRoll = (Math.atan2(dyEar, dxEar) * 180) / Math.PI;
     }
   }
 
-  // Head anchor: prefer midpoint of ears (most stable when turning head slightly), fallback to nose
+  // Head anchor: compute BOTH nose drop and ear drop; use the lower (more sensitive to chin drop/slouch)
   let headX: number | null = null;
   let headY: number | null = null;
-  if (hasLe && hasRe) {
-    headX = (px(3) + px(4)) / 2;
-    headY = (py(3) + py(4)) / 2;
-  } else if (hasNose) {
+  if (hasNose) {
     headX = px(0);
     headY = py(0);
+  } else if (hasLe && hasRe) {
+    headX = (px(3) + px(4)) / 2;
+    headY = (py(3) + py(4)) / 2;
   } else if (hasLe || hasRe) {
     const idx = hasLe ? 3 : 4;
     headX = px(idx);
@@ -408,12 +458,19 @@ function extractRawMetrics(
 
   if (headX !== null && headY !== null) {
     headAngle = angleFromVertical(headX - shX, headY - shY);
-    if (shWidth > 0.03) {
-      neckDrop = (shY - headY) / shWidth;
+    if (shWidth > 0.025) {
+      const noseDrop = hasNose ? (shY - py(0)) / shWidth : null;
+      const earDrop = hasLe && hasRe ? (shY - (py(3) + py(4)) / 2) / shWidth : null;
+      if (noseDrop !== null && earDrop !== null) {
+        neckDrop = Math.min(noseDrop, earDrop);
+      } else {
+        neckDrop = noseDrop ?? earDrop;
+      }
+      lateralShift = Math.abs(headX - shX) / shWidth;
     }
   }
 
-  // Only evaluate torso lean when hips are genuinely inside the frame
+  // 2D torso lean when hips are genuinely visible in frame
   if (hasLh && hasRh) {
     const hipX = (px(11) + px(12)) / 2;
     const hipY = (py(11) + py(12)) / 2;
@@ -422,15 +479,65 @@ function extractRawMetrics(
     }
   }
 
-  return { neckDrop, shoulderTilt, headRoll, torsoLean, headAngle };
+  // TRUE 3D FORWARD BENDING DETECTION using MediaPipe worldLandmarks (in real-world meters!)
+  // MediaPipe world coordinates: Y increases downward, Z is negative toward the camera.
+  if (worldPose && worldPose.length >= 25 && hasLs && hasRs) {
+    const wLs = worldPose[11];
+    const wRs = worldPose[12];
+    const wShY = (wLs.y + wRs.y) / 2;
+    const wShZ = (wLs.z + wRs.z) / 2;
+
+    // 3D Forward Head/Neck Pitch (catches leaning forward toward desk/camera immediately!)
+    let wHeadY: number | null = null;
+    let wHeadZ: number | null = null;
+    if (hasLe && hasRe) {
+      wHeadY = (worldPose[7].y + worldPose[8].y) / 2;
+      wHeadZ = (worldPose[7].z + worldPose[8].z) / 2;
+    } else if (hasNose) {
+      wHeadY = worldPose[0].y;
+      wHeadZ = worldPose[0].z;
+    }
+
+    if (wHeadY !== null && wHeadZ !== null) {
+      const upY = Math.max(0.02, wShY - wHeadY); // positive when head is above shoulders
+      const forwardZ = wShZ - wHeadZ;            // positive when head moves forward toward camera
+      if (forwardZ > 0) {
+        forwardPitch3D = (Math.atan2(forwardZ, upY) * 180) / Math.PI;
+      } else {
+        forwardPitch3D = 0;
+      }
+    }
+
+    // 3D Forward Torso Pitch (hip midpoint -> shoulder midpoint in 3D world space)
+    const wLh = worldPose[23];
+    const wRh = worldPose[24];
+    if (wLh && wRh) {
+      const wHipY = (wLh.y + wRh.y) / 2;
+      const wHipZ = (wLh.z + wRh.z) / 2;
+      const torsoUpY = Math.max(0.05, wHipY - wShY);
+      const torsoForwardZ = wHipZ - wShZ; // positive when shoulders lean forward ahead of hips
+      if (torsoForwardZ > 0) {
+        torsoPitch3D = (Math.atan2(torsoForwardZ, torsoUpY) * 180) / Math.PI;
+      } else {
+        torsoPitch3D = 0;
+      }
+    }
+  }
+
+  return {
+    neckDrop,
+    forwardPitch3D,
+    torsoPitch3D,
+    shoulderTilt,
+    headRoll,
+    lateralShift,
+    torsoLean,
+    headAngle,
+  };
 }
 
-/**
- * Classifies smoothed metrics with hysteresis (separate enter/exit thresholds) so posture status
- * never chatters between good, slouching, and bending.
- */
 function classifyWithHysteresis(
-  smooth: TrackedStudentState['smoothMetrics'],
+  smooth: RawMetrics,
   currentStatus: PostureStatus,
   sensitivity: Sensitivity
 ): { status: PostureStatus; reason: string; score: number; metrics: StudentMetrics } {
@@ -438,26 +545,57 @@ function classifyWithHysteresis(
   const isBad = currentStatus !== 'good';
 
   const neckThresh = isBad ? cfg.neckDropExit : cfg.neckDropEnter;
+  const fwdPitchThresh = isBad ? cfg.forwardPitch3DExit : cfg.forwardPitch3DEnter;
+  const torsoPitchThresh = isBad ? cfg.torsoPitch3DExit : cfg.torsoPitch3DEnter;
   const tiltThresh = isBad ? cfg.shoulderTiltExit : cfg.shoulderTiltEnter;
   const rollThresh = isBad ? cfg.headRollExit : cfg.headRollEnter;
+  const shiftThresh = isBad ? cfg.lateralShiftExit : cfg.lateralShiftEnter;
   const leanThresh = isBad ? cfg.torsoLeanExit : cfg.torsoLeanEnter;
   const headThresh = isBad ? cfg.headAngleExit : cfg.headAngleEnter;
 
   const metrics: StudentMetrics = {
     neck_drop_ratio: smooth.neckDrop !== null ? Number(smooth.neckDrop.toFixed(3)) : null,
     shoulder_tilt_deg: smooth.shoulderTilt !== null ? Number(smooth.shoulderTilt.toFixed(1)) : null,
-    torso_lean_deg: smooth.torsoLean !== null ? Number(smooth.torsoLean.toFixed(1)) : null,
-    head_angle_deg: smooth.headAngle !== null ? Number(smooth.headAngle.toFixed(1)) : null,
+    torso_lean_deg:
+      smooth.torsoPitch3D !== null
+        ? Number(smooth.torsoPitch3D.toFixed(1))
+        : smooth.torsoLean !== null
+        ? Number(smooth.torsoLean.toFixed(1))
+        : null,
+    head_angle_deg:
+      smooth.forwardPitch3D !== null
+        ? Number(smooth.forwardPitch3D.toFixed(1))
+        : smooth.headAngle !== null
+        ? Number(smooth.headAngle.toFixed(1))
+        : null,
   };
 
   const issues: { status: PostureStatus; reason: string; penalty: number }[] = [];
+
+  if (smooth.forwardPitch3D !== null && smooth.forwardPitch3D > fwdPitchThresh) {
+    const excess = smooth.forwardPitch3D - fwdPitchThresh;
+    issues.push({
+      status: 'slouching',
+      reason: 'Leaning forward / slouching',
+      penalty: Math.min(58, Math.round(28 + excess * 2.0)),
+    });
+  }
+
+  if (smooth.torsoPitch3D !== null && smooth.torsoPitch3D > torsoPitchThresh) {
+    const excess = smooth.torsoPitch3D - torsoPitchThresh;
+    issues.push({
+      status: 'bending',
+      reason: 'Bending forward over desk',
+      penalty: Math.min(60, Math.round(28 + excess * 2.2)),
+    });
+  }
 
   if (smooth.neckDrop !== null && smooth.neckDrop < neckThresh) {
     const deficit = neckThresh - smooth.neckDrop;
     issues.push({
       status: 'slouching',
       reason: 'Forward slouch / head dropped',
-      penalty: Math.min(55, Math.round(25 + deficit * 130)),
+      penalty: Math.min(55, Math.round(26 + deficit * 140)),
     });
   }
 
@@ -465,17 +603,8 @@ function classifyWithHysteresis(
     const excess = smooth.headAngle - headThresh;
     issues.push({
       status: 'slouching',
-      reason: 'Head leaning forward',
-      penalty: Math.min(45, Math.round(20 + excess * 1.4)),
-    });
-  }
-
-  if (smooth.torsoLean !== null && smooth.torsoLean > leanThresh) {
-    const excess = smooth.torsoLean - leanThresh;
-    issues.push({
-      status: 'bending',
-      reason: 'Torso bending forward',
-      penalty: Math.min(55, Math.round(25 + excess * 1.8)),
+      reason: 'Head leaning off center',
+      penalty: Math.min(48, Math.round(22 + excess * 1.8)),
     });
   }
 
@@ -484,7 +613,16 @@ function classifyWithHysteresis(
     issues.push({
       status: 'bending',
       reason: 'Bending sideways',
-      penalty: Math.min(48, Math.round(22 + excess * 2.0)),
+      penalty: Math.min(55, Math.round(26 + excess * 2.4)),
+    });
+  }
+
+  if (smooth.lateralShift !== null && smooth.lateralShift > shiftThresh) {
+    const excess = smooth.lateralShift - shiftThresh;
+    issues.push({
+      status: 'bending',
+      reason: 'Leaning sideways',
+      penalty: Math.min(50, Math.round(24 + excess * 150)),
     });
   }
 
@@ -493,18 +631,27 @@ function classifyWithHysteresis(
     issues.push({
       status: 'bending',
       reason: 'Head tilted sideways',
-      penalty: Math.min(42, Math.round(20 + excess * 1.8)),
+      penalty: Math.min(45, Math.round(22 + excess * 2.0)),
+    });
+  }
+
+  if (smooth.torsoLean !== null && smooth.torsoLean > leanThresh) {
+    const excess = smooth.torsoLean - leanThresh;
+    issues.push({
+      status: 'bending',
+      reason: 'Torso bending sideways',
+      penalty: Math.min(55, Math.round(26 + excess * 2.0)),
     });
   }
 
   if (issues.length === 0) {
-    let score = 96;
-    if (smooth.shoulderTilt !== null) score -= Math.min(10, Math.round(smooth.shoulderTilt * 0.5));
-    if (smooth.torsoLean !== null) score -= Math.min(10, Math.round(smooth.torsoLean * 0.35));
+    let score = 97;
+    if (smooth.shoulderTilt !== null) score -= Math.min(8, Math.round(smooth.shoulderTilt * 0.6));
+    if (smooth.forwardPitch3D !== null) score -= Math.min(8, Math.round(smooth.forwardPitch3D * 0.25));
     return {
       status: 'good',
       reason: 'Upright posture',
-      score: Math.max(80, Math.min(100, score)),
+      score: Math.max(82, Math.min(100, score)),
       metrics,
     };
   }
@@ -512,7 +659,7 @@ function classifyWithHysteresis(
   issues.sort((a, b) => b.penalty - a.penalty);
   const primary = issues[0];
   const extraPenalty = issues.slice(1).reduce((acc, i) => acc + Math.floor(i.penalty / 3), 0);
-  const score = Math.max(18, 100 - Math.min(82, primary.penalty + extraPenalty));
+  const score = Math.max(15, 100 - Math.min(85, primary.penalty + extraPenalty));
   return { status: primary.status, reason: primary.reason, score, metrics };
 }
 
@@ -571,16 +718,15 @@ class BrowserPoseTracker {
 
     const aspectRatio = video.videoWidth / Math.max(1, video.videoHeight);
     const rawPoses: NormalizedLandmark[][] = result.landmarks || [];
+    const worldPoses: Landmark[][] = result.worldLandmarks || [];
 
-    // Step 1: Filter out ghost detections (hair, clothes, chairs) and deduplicate overlaps
     const validDetections: RawDetection[] = [];
-    for (const pose of rawPoses) {
-      const det = parseValidDetection(pose);
+    for (let i = 0; i < rawPoses.length; i++) {
+      const det = parseValidDetection(rawPoses[i], worldPoses[i] ?? null);
       if (det) validDetections.push(det);
     }
     const cleanDetections = deduplicateDetections(validDetections);
 
-    // Step 2: Match detections to persistent student tracks using shoulder-center proximity
     const matchedTrackIndices = new Set<number>();
     const matchedDetIndices = new Set<number>();
 
@@ -601,6 +747,8 @@ class BrowserPoseTracker {
     }
     pairs.sort((a, b) => a.dist - b.dist);
 
+    const preset = SENSITIVITY_PRESETS[sensitivity];
+
     for (const p of pairs) {
       if (matchedTrackIndices.has(p.trackIdx) || matchedDetIndices.has(p.detIdx)) continue;
       matchedTrackIndices.add(p.trackIdx);
@@ -609,7 +757,6 @@ class BrowserPoseTracker {
       const tr = this.tracks[p.trackIdx];
       const det = cleanDetections[p.detIdx];
 
-      // Smooth keypoints with EMA
       tr.keypoints = tr.keypoints.map((prev, i) => {
         const next = det.keypoints[i];
         if (next[2] < 0.45) return [0, 0, 0];
@@ -621,27 +768,40 @@ class BrowserPoseTracker {
         ];
       });
 
-      // Smooth bounding box
       tr.bbox = [
-        Number((tr.bbox[0] + EMA_KP_ALPHA * (det.bbox[0] - tr.bbox[0])).toFixed(4)),
-        Number((tr.bbox[1] + EMA_KP_ALPHA * (det.bbox[1] - tr.bbox[1])).toFixed(4)),
-        Number((tr.bbox[2] + EMA_KP_ALPHA * (det.bbox[2] - tr.bbox[2])).toFixed(4)),
-        Number((tr.bbox[3] + EMA_KP_ALPHA * (det.bbox[3] - tr.bbox[3])).toFixed(4)),
+        Number((tr.bbox[0] + EMA_KP_ALPHA * (det.displayBbox[0] - tr.bbox[0])).toFixed(4)),
+        Number((tr.bbox[1] + EMA_KP_ALPHA * (det.displayBbox[1] - tr.bbox[1])).toFixed(4)),
+        Number((tr.bbox[2] + EMA_KP_ALPHA * (det.displayBbox[2] - tr.bbox[2])).toFixed(4)),
+        Number((tr.bbox[3] + EMA_KP_ALPHA * (det.displayBbox[3] - tr.bbox[3])).toFixed(4)),
       ];
       tr.shoulderCenter = det.shoulderCenter;
       tr.shoulderWidth = det.shoulderWidth;
       tr.seenFrames += 1;
       tr.missedFrames = 0;
 
-      // Update smoothed posture metrics
-      const rawM = extractRawMetrics(tr.keypoints, aspectRatio, det.hipsInFrame);
+      const rawM = extractRawMetrics(tr.keypoints, det.worldPose, aspectRatio, det.hipsInFrame);
       tr.smoothMetrics.neckDrop = ema(tr.smoothMetrics.neckDrop, rawM.neckDrop, EMA_METRIC_ALPHA);
+      tr.smoothMetrics.forwardPitch3D = ema(
+        tr.smoothMetrics.forwardPitch3D,
+        rawM.forwardPitch3D,
+        EMA_METRIC_ALPHA
+      );
+      tr.smoothMetrics.torsoPitch3D = ema(
+        tr.smoothMetrics.torsoPitch3D,
+        rawM.torsoPitch3D,
+        EMA_METRIC_ALPHA
+      );
       tr.smoothMetrics.shoulderTilt = ema(
         tr.smoothMetrics.shoulderTilt,
         rawM.shoulderTilt,
         EMA_METRIC_ALPHA
       );
       tr.smoothMetrics.headRoll = ema(tr.smoothMetrics.headRoll, rawM.headRoll, EMA_METRIC_ALPHA);
+      tr.smoothMetrics.lateralShift = ema(
+        tr.smoothMetrics.lateralShift,
+        rawM.lateralShift,
+        EMA_METRIC_ALPHA
+      );
       tr.smoothMetrics.torsoLean = det.hipsInFrame
         ? ema(tr.smoothMetrics.torsoLean, rawM.torsoLean, EMA_METRIC_ALPHA)
         : null;
@@ -651,8 +811,6 @@ class BrowserPoseTracker {
         EMA_METRIC_ALPHA
       );
 
-      // Hysteresis + sensitivity-aware debounce so status is accurate and flicker-free
-      const preset = SENSITIVITY_PRESETS[sensitivity];
       const evalRes = classifyWithHysteresis(tr.smoothMetrics, tr.confirmedStatus, sensitivity);
       if (evalRes.status === tr.confirmedStatus) {
         tr.pendingStatus = tr.confirmedStatus;
@@ -683,7 +841,6 @@ class BrowserPoseTracker {
       }
     }
 
-    // Increment missed counter for unmatched tracks and drop stale ones
     for (let ti = 0; ti < this.tracks.length; ti++) {
       if (!matchedTrackIndices.has(ti)) {
         this.tracks[ti].missedFrames += 1;
@@ -691,21 +848,23 @@ class BrowserPoseTracker {
     }
     this.tracks = this.tracks.filter((tr) => tr.missedFrames <= MAX_MISSED_FRAMES);
 
-    // Create new tracks for newly appeared students
     for (let di = 0; di < cleanDetections.length; di++) {
       if (matchedDetIndices.has(di)) continue;
       const det = cleanDetections[di];
-      const rawM = extractRawMetrics(det.keypoints, aspectRatio, det.hipsInFrame);
+      const rawM = extractRawMetrics(det.keypoints, det.worldPose, aspectRatio, det.hipsInFrame);
       this.tracks.push({
         trackId: this.nextTrackId++,
         keypoints: det.keypoints,
-        bbox: det.bbox,
+        bbox: det.displayBbox,
         shoulderCenter: det.shoulderCenter,
         shoulderWidth: det.shoulderWidth,
         smoothMetrics: {
           neckDrop: rawM.neckDrop,
+          forwardPitch3D: rawM.forwardPitch3D,
+          torsoPitch3D: rawM.torsoPitch3D,
           shoulderTilt: rawM.shoulderTilt,
           headRoll: rawM.headRoll,
+          lateralShift: rawM.lateralShift,
           torsoLean: det.hipsInFrame ? rawM.torsoLean : null,
           headAngle: rawM.headAngle,
         },
@@ -719,7 +878,6 @@ class BrowserPoseTracker {
       });
     }
 
-    // Only emit confirmed students (seen for >= MIN_SEEN_FRAMES to eliminate 1-frame ghosts)
     const activeTracks = this.tracks
       .filter((tr) => tr.seenFrames >= MIN_SEEN_FRAMES)
       .sort((a, b) => (a.bbox[0] + a.bbox[2]) / 2 - (b.bbox[0] + b.bbox[2]) / 2);
@@ -750,11 +908,15 @@ class BrowserPoseTracker {
               ? Number(tr.smoothMetrics.shoulderTilt.toFixed(1))
               : null,
           torso_lean_deg:
-            tr.smoothMetrics.torsoLean !== null
+            tr.smoothMetrics.torsoPitch3D !== null
+              ? Number(tr.smoothMetrics.torsoPitch3D.toFixed(1))
+              : tr.smoothMetrics.torsoLean !== null
               ? Number(tr.smoothMetrics.torsoLean.toFixed(1))
               : null,
           head_angle_deg:
-            tr.smoothMetrics.headAngle !== null
+            tr.smoothMetrics.forwardPitch3D !== null
+              ? Number(tr.smoothMetrics.forwardPitch3D.toFixed(1))
+              : tr.smoothMetrics.headAngle !== null
               ? Number(tr.smoothMetrics.headAngle.toFixed(1))
               : null,
         },

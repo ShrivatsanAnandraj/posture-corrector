@@ -70,17 +70,17 @@ SENSITIVITY_PRESETS: Dict[str, Dict[str, float]] = {
         "confirm_good_frames": 3,
     },
     "strict": {
-        "neck_drop_enter": 0.44,
-        "neck_drop_exit": 0.47,
-        "shoulder_tilt_enter": 5.5,
-        "shoulder_tilt_exit": 3.5,
-        "head_roll_enter": 8.0,
-        "head_roll_exit": 5.0,
-        "torso_lean_enter": 9.0,
-        "torso_lean_exit": 6.0,
-        "head_angle_enter": 11.0,
-        "head_angle_exit": 7.5,
-        "confirm_bad_frames": 3,
+        "neck_drop_enter": 0.48,
+        "neck_drop_exit": 0.51,
+        "shoulder_tilt_enter": 4.0,
+        "shoulder_tilt_exit": 2.5,
+        "head_roll_enter": 6.0,
+        "head_roll_exit": 4.0,
+        "torso_lean_enter": 8.0,
+        "torso_lean_exit": 5.0,
+        "head_angle_enter": 8.5,
+        "head_angle_exit": 5.5,
+        "confirm_bad_frames": 2,
         "confirm_good_frames": 3,
     },
 }
@@ -479,11 +479,15 @@ class MultiPersonPostureAnalyzer:
                     )
 
                     x1, y1, x2, y2 = xyxy[i]
+                    bw_px = x2 - x1
+                    bh_px = y2 - y1
+                    pad_x = bw_px * 0.14
+                    pad_y = bh_px * 0.14
                     norm_bbox = [
-                        round(float(max(0.0, x1 / width)), 4),
-                        round(float(max(0.0, y1 / height)), 4),
-                        round(float(min(1.0, x2 / width)), 4),
-                        round(float(min(1.0, y2 / height)), 4),
+                        round(float(max(0.01, (x1 - pad_x) / width)), 4),
+                        round(float(max(0.01, (y1 - pad_y) / height)), 4),
+                        round(float(min(0.99, (x2 + pad_x) / width)), 4),
+                        round(float(min(0.99, (y2 + pad_y) / height)), 4),
                     ]
                     norm_kps = [
                         [
