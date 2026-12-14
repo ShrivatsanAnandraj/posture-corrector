@@ -8,8 +8,9 @@ import {
 } from '../types/posture';
 
 const WASM_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm';
+// Full model is dramatically more accurate than lite and avoids ghost detections on hair/clothes
 const MODEL_URL =
-  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
 
 // Map MediaPipe 33-landmark indices -> COCO 17-keypoint indices
 const MP_TO_COCO: number[] = [
@@ -35,31 +36,91 @@ const MP_TO_COCO: number[] = [
 const SENSITIVITY_PRESETS: Record<
   Sensitivity,
   {
-    neckDropMin: number;
-    shoulderTiltMax: number;
-    torsoLeanMax: number;
-    headAngleMax: number;
+    neckDropEnter: number;
+    neckDropExit: number;
+    shoulderTiltEnter: number;
+    shoulderTiltExit: number;
+    torsoLeanEnter: number;
+    torsoLeanExit: number;
+    headAngleEnter: number;
+    headAngleExit: number;
   }
 > = {
   relaxed: {
-    neckDropMin: 0.24,
-    shoulderTiltMax: 18.0,
-    torsoLeanMax: 26.0,
-    headAngleMax: 34.0,
+    neckDropEnter: 0.22,
+    neckDropExit: 0.27,
+    shoulderTiltEnter: 18.0,
+    shoulderTiltExit: 13.5,
+    torsoLeanEnter: 25.0,
+    torsoLeanExit: 19.0,
+    headAngleEnter: 32.0,
+    headAngleExit: 25.0,
   },
   balanced: {
-    neckDropMin: 0.32,
-    shoulderTiltMax: 13.5,
-    torsoLeanMax: 19.0,
-    headAngleMax: 26.0,
+    neckDropEnter: 0.29,
+    neckDropExit: 0.34,
+    shoulderTiltEnter: 13.5,
+    shoulderTiltExit: 9.5,
+    torsoLeanEnter: 19.0,
+    torsoLeanExit: 14.0,
+    headAngleEnter: 25.0,
+    headAngleExit: 19.0,
   },
   strict: {
-    neckDropMin: 0.40,
-    shoulderTiltMax: 9.5,
-    torsoLeanMax: 14.0,
-    headAngleMax: 20.0,
+    neckDropEnter: 0.36,
+    neckDropExit: 0.41,
+    shoulderTiltEnter: 10.0,
+    shoulderTiltExit: 7.0,
+    torsoLeanEnter: 14.5,
+    torsoLeanExit: 10.5,
+    headAngleEnter: 20.0,
+    headAngleExit: 15.0,
   },
 };
+
+interface RawDetection {
+  keypoints: [number, number, number][];
+  bbox: [number, number, number, number];
+  shoulderCenter: [number, number];
+  shoulderWidth: number;
+  confidence: number;
+  hipsInFrame: boolean;
+}
+
+interface TrackedStudentState {
+  trackId: number;
+  keypoints: [number, number, number][];
+  bbox: [number, number, number, number];
+  shoulderCenter: [number, number];
+  shoulderWidth: number;
+  smoothMetrics: {
+    neckDrop: number | null;
+    shoulderTilt: number | null;
+    torsoLean: number | null;
+    headAngle: number | null;
+  };
+  confirmedStatus: PostureStatus;
+  confirmedReason: string;
+  confirmedScore: number;
+  pendingStatus: PostureStatus;
+  pendingFrames: number;
+  seenFrames: number;
+  missedFrames: number;
+}
+
+const EMA_KP_ALPHA = 0.35;       // Smooths keypoint jitter while staying responsive
+const EMA_METRIC_ALPHA = 0.28;   // Smooths posture angles/ratios before classification
+const CONFIRM_BAD_FRAMES = 6;    // ~0.6s sustained slouch/bend before alerting
+const CONFIRM_GOOD_FRAMES = 4;   // ~0.4s upright to clear alert cleanly
+const CONFIRM_SWITCH_FRAMES = 7; // Prevents orange <-> red flicker
+const MIN_SEEN_FRAMES = 3;       // Must appear in 3 consecutive frames to count as a real student
+const MAX_MISSED_FRAMES = 4;     // Grace period so a student doesn't blink out for 1 frame
+
+function ema(prev: number | null, next: number | null, alpha: number): number | null {
+  if (next === null) return prev;
+  if (prev === null) return next;
+  return prev + alpha * (next - prev);
+}
 
 function angleFromVertical(dx: number, dy: number): number {
   const len = Math.hypot(dx, dy);
@@ -68,36 +129,213 @@ function angleFromVertical(dx: number, dy: number): number {
   return (Math.acos(cosTheta) * 180) / Math.PI;
 }
 
-function classifyLandmarks(
+function computeIoU(
+  a: [number, number, number, number],
+  b: [number, number, number, number]
+): number {
+  const ix1 = Math.max(a[0], b[0]);
+  const iy1 = Math.max(a[1], b[1]);
+  const ix2 = Math.min(a[2], b[2]);
+  const iy2 = Math.min(a[3], b[3]);
+  const iw = Math.max(0, ix2 - ix1);
+  const ih = Math.max(0, iy2 - iy1);
+  const inter = iw * ih;
+  if (inter <= 0) return 0;
+  const areaA = Math.max(1e-6, (a[2] - a[0]) * (a[3] - a[1]));
+  const areaB = Math.max(1e-6, (b[2] - b[0]) * (b[3] - b[1]));
+  return inter / (areaA + areaB - inter);
+}
+
+/**
+ * Validates a raw MediaPipe pose and rejects false positives (hair, clothes, chairs, partial noise).
+ */
+function parseValidDetection(pose: NormalizedLandmark[]): RawDetection | null {
+  if (!pose || pose.length < 25) return null;
+
+  const ls = pose[11];
+  const rs = pose[12];
+  const nose = pose[0];
+  const le = pose[7];
+  const re = pose[8];
+  const lh = pose[23];
+  const rh = pose[24];
+
+  const lsVis = ls?.visibility ?? 0;
+  const rsVis = rs?.visibility ?? 0;
+  const noseVis = nose?.visibility ?? 0;
+  const leVis = le?.visibility ?? 0;
+  const reVis = re?.visibility ?? 0;
+
+  // 1. Require strong upper-body evidence: both shoulders visible + at least one head landmark
+  const hasBothShoulders = lsVis >= 0.55 && rsVis >= 0.55;
+  const hasOneStrongShoulder = (lsVis >= 0.70 || rsVis >= 0.70) && noseVis >= 0.65;
+  const hasHead = noseVis >= 0.55 || leVis >= 0.55 || reVis >= 0.55;
+  if ((!hasBothShoulders && !hasOneStrongShoulder) || !hasHead) {
+    return null;
+  }
+
+  // 2. Shoulder coordinates must be inside the visible frame
+  const lsInFrame = ls.x >= 0.0 && ls.x <= 1.0 && ls.y >= 0.0 && ls.y <= 0.98;
+  const rsInFrame = rs.x >= 0.0 && rs.x <= 1.0 && rs.y >= 0.0 && rs.y <= 0.98;
+  if (!lsInFrame && !rsInFrame) return null;
+
+  const shCenterX = hasBothShoulders ? (ls.x + rs.x) / 2 : lsVis >= rsVis ? ls.x : rs.x;
+  const shCenterY = hasBothShoulders ? (ls.y + rs.y) / 2 : lsVis >= rsVis ? ls.y : rs.y;
+  const shWidth = hasBothShoulders ? Math.hypot(rs.x - ls.x, rs.y - ls.y) : 0.08;
+
+  // 3. Reject tiny noise detections (e.g. hair tufts, shirt collars, background objects)
+  if (hasBothShoulders && shWidth < 0.035) {
+    return null;
+  }
+
+  // 4. Anatomical sanity: head should not be absurdly far below shoulders
+  const headY = noseVis >= 0.5 ? nose.y : leVis >= reVis ? le.y : re.y;
+  if (headY - shCenterY > Math.max(0.18, shWidth * 0.9)) {
+    return null;
+  }
+
+  // 5. Check whether hips are genuinely visible inside the frame (NOT off-screen guesses!)
+  const lhValid = (lh?.visibility ?? 0) >= 0.65 && lh.y > shCenterY + 0.06 && lh.y <= 0.95 && lh.x >= 0 && lh.x <= 1;
+  const rhValid = (rh?.visibility ?? 0) >= 0.65 && rh.y > shCenterY + 0.06 && rh.y <= 0.95 && rh.x >= 0 && rh.x <= 1;
+  const hipsInFrame = lhValid && rhValid;
+
+  // Build COCO 17 keypoints (zero out off-screen/low-confidence landmarks so they aren't drawn or clamped!)
+  const keypoints: [number, number, number][] = MP_TO_COCO.map((mpIdx, cocoIdx) => {
+    const lm = pose[mpIdx];
+    if (!lm) return [0, 0, 0];
+    const vis = lm.visibility ?? 0;
+    const inFrame = lm.x >= -0.02 && lm.x <= 1.02 && lm.y >= -0.02 && lm.y <= 0.98;
+    // Lower body (hips/knees/ankles) requires higher confidence and must be inside the frame
+    const minVis = cocoIdx >= 11 ? 0.62 : 0.45;
+    if (vis < minVis || !inFrame) {
+      return [0, 0, 0];
+    }
+    return [
+      Number(Math.max(0, Math.min(1, lm.x)).toFixed(4)),
+      Number(Math.max(0, Math.min(1, lm.y)).toFixed(4)),
+      Number(vis.toFixed(3)),
+    ];
+  });
+
+  // Compute tight bounding box from valid upper-body & visible landmarks
+  let minX = 1;
+  let minY = 1;
+  let maxX = 0;
+  let maxY = 0;
+  let validCount = 0;
+  let confSum = 0;
+
+  for (let i = 0; i < keypoints.length; i++) {
+    const kp = keypoints[i];
+    if (kp[2] < 0.45) continue;
+    validCount += 1;
+    confSum += kp[2];
+    if (kp[0] < minX) minX = kp[0];
+    if (kp[1] < minY) minY = kp[1];
+    if (kp[0] > maxX) maxX = kp[0];
+    if (kp[1] > maxY) maxY = kp[1];
+  }
+
+  if (validCount < 4) return null;
+  const avgConf = confSum / validCount;
+  if (avgConf < 0.56) return null;
+
+  const rawW = maxX - minX;
+  const rawH = maxY - minY;
+  if (rawW < 0.04 || rawH < 0.07) return null;
+
+  const padX = Math.max(0.025, rawW * 0.16);
+  const padY = Math.max(0.035, rawH * 0.14);
+  const bbox: [number, number, number, number] = [
+    Number(Math.max(0, minX - padX).toFixed(4)),
+    Number(Math.max(0, minY - padY).toFixed(4)),
+    Number(Math.min(1, maxX + padX).toFixed(4)),
+    Number(Math.min(1, maxY + padY).toFixed(4)),
+  ];
+
+  return {
+    keypoints,
+    bbox,
+    shoulderCenter: [shCenterX, shCenterY],
+    shoulderWidth: shWidth,
+    confidence: avgConf,
+    hipsInFrame,
+  };
+}
+
+/**
+ * Removes duplicate/ghost poses overlapping on the same person (e.g. hair or clothes).
+ */
+function deduplicateDetections(detections: RawDetection[]): RawDetection[] {
+  const sorted = [...detections].sort((a, b) => b.confidence - a.confidence);
+  const kept: RawDetection[] = [];
+
+  for (const cand of sorted) {
+    let isDuplicate = false;
+    for (const existing of kept) {
+      const iou = computeIoU(cand.bbox, existing.bbox);
+      const centerDist = Math.hypot(
+        cand.shoulderCenter[0] - existing.shoulderCenter[0],
+        cand.shoulderCenter[1] - existing.shoulderCenter[1]
+      );
+      const minShW = Math.max(0.05, Math.min(cand.shoulderWidth, existing.shoulderWidth));
+
+      // Also check if candidate bbox is mostly contained inside existing person's bbox
+      const ix1 = Math.max(cand.bbox[0], existing.bbox[0]);
+      const iy1 = Math.max(cand.bbox[1], existing.bbox[1]);
+      const ix2 = Math.min(cand.bbox[2], existing.bbox[2]);
+      const iy2 = Math.min(cand.bbox[3], existing.bbox[3]);
+      const interArea = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
+      const candArea = Math.max(
+        1e-6,
+        (cand.bbox[2] - cand.bbox[0]) * (cand.bbox[3] - cand.bbox[1])
+      );
+      const containment = interArea / candArea;
+
+      if (iou > 0.32 || containment > 0.55 || centerDist < minShW * 0.75) {
+        isDuplicate = true;
+        break;
+      }
+    }
+    if (!isDuplicate) {
+      kept.push(cand);
+    }
+  }
+
+  return kept;
+}
+
+function extractRawMetrics(
   kps: [number, number, number][],
   aspectRatio: number,
-  sensitivity: Sensitivity
-): { status: PostureStatus; reason: string; score: number; metrics: StudentMetrics } {
-  const cfg = SENSITIVITY_PRESETS[sensitivity];
-  const valid = (idx: number, minConf = 0.3) =>
+  hipsInFrame: boolean
+): {
+  neckDrop: number | null;
+  shoulderTilt: number | null;
+  torsoLean: number | null;
+  headAngle: number | null;
+} {
+  const valid = (idx: number, minConf = 0.50) =>
     kps[idx] && kps[idx][2] >= minConf && (kps[idx][0] > 0 || kps[idx][1] > 0);
 
-  // Convert normalized coordinates to aspect-corrected coordinates so angles are true
   const px = (idx: number) => kps[idx][0] * aspectRatio;
   const py = (idx: number) => kps[idx][1];
 
   const hasLs = valid(5);
   const hasRs = valid(6);
-  const hasLh = valid(11);
-  const hasRh = valid(12);
+  const hasLh = hipsInFrame && valid(11, 0.62);
+  const hasRh = hipsInFrame && valid(12, 0.62);
   const hasLe = valid(3);
   const hasRe = valid(4);
   const hasNose = valid(0);
 
-  const metrics: StudentMetrics = {
-    neck_drop_ratio: null,
-    shoulder_tilt_deg: null,
-    torso_lean_deg: null,
-    head_angle_deg: null,
-  };
+  let neckDrop: number | null = null;
+  let shoulderTilt: number | null = null;
+  let torsoLean: number | null = null;
+  let headAngle: number | null = null;
 
   if (!hasLs && !hasRs) {
-    return { status: 'good', reason: 'Upper body partially visible', score: 86, metrics };
+    return { neckDrop, shoulderTilt, torsoLean, headAngle };
   }
 
   let shX: number;
@@ -108,11 +346,10 @@ function classifyLandmarks(
     shX = (px(5) + px(6)) / 2;
     shY = (py(5) + py(6)) / 2;
     shWidth = Math.hypot(px(6) - px(5), py(6) - py(5));
-
     const dxSh = Math.abs(px(6) - px(5));
     const dySh = Math.abs(py(6) - py(5));
-    if (dxSh > 0.015) {
-      metrics.shoulder_tilt_deg = Number(((Math.atan2(dySh, dxSh) * 180) / Math.PI).toFixed(1));
+    if (dxSh > 0.02) {
+      shoulderTilt = (Math.atan2(dySh, dxSh) * 180) / Math.PI;
     }
   } else {
     const idx = hasLs ? 5 : 6;
@@ -120,6 +357,7 @@ function classifyLandmarks(
     shY = py(idx);
   }
 
+  // Head anchor: prefer midpoint of ears (most stable when turning head slightly), fallback to nose
   let headX: number | null = null;
   let headY: number | null = null;
   if (hasLe && hasRe) {
@@ -135,33 +373,61 @@ function classifyLandmarks(
   }
 
   if (headX !== null && headY !== null) {
-    metrics.head_angle_deg = Number(angleFromVertical(headX - shX, headY - shY).toFixed(1));
-    if (shWidth > 0.025) {
-      metrics.neck_drop_ratio = Number(((shY - headY) / shWidth).toFixed(3));
+    headAngle = angleFromVertical(headX - shX, headY - shY);
+    if (shWidth > 0.03) {
+      neckDrop = (shY - headY) / shWidth;
     }
   }
 
-  if (hasLh || hasRh) {
-    const hipX = hasLh && hasRh ? (px(11) + px(12)) / 2 : px(hasLh ? 11 : 12);
-    const hipY = hasLh && hasRh ? (py(11) + py(12)) / 2 : py(hasLh ? 11 : 12);
-    if (Math.hypot(shX - hipX, shY - hipY) > 0.04) {
-      metrics.torso_lean_deg = Number(angleFromVertical(shX - hipX, shY - hipY).toFixed(1));
+  // Only evaluate torso lean when hips are genuinely inside the frame
+  if (hasLh && hasRh) {
+    const hipX = (px(11) + px(12)) / 2;
+    const hipY = (py(11) + py(12)) / 2;
+    if (Math.hypot(shX - hipX, shY - hipY) > 0.06) {
+      torsoLean = angleFromVertical(shX - hipX, shY - hipY);
     }
   }
+
+  return { neckDrop, shoulderTilt, torsoLean, headAngle };
+}
+
+/**
+ * Classifies smoothed metrics with hysteresis (separate enter/exit thresholds) so posture status
+ * never chatters between good, slouching, and bending.
+ */
+function classifyWithHysteresis(
+  smooth: TrackedStudentState['smoothMetrics'],
+  currentStatus: PostureStatus,
+  sensitivity: Sensitivity
+): { status: PostureStatus; reason: string; score: number; metrics: StudentMetrics } {
+  const cfg = SENSITIVITY_PRESETS[sensitivity];
+  const isBad = currentStatus !== 'good';
+
+  const neckThresh = isBad ? cfg.neckDropExit : cfg.neckDropEnter;
+  const tiltThresh = isBad ? cfg.shoulderTiltExit : cfg.shoulderTiltEnter;
+  const leanThresh = isBad ? cfg.torsoLeanExit : cfg.torsoLeanEnter;
+  const headThresh = isBad ? cfg.headAngleExit : cfg.headAngleEnter;
+
+  const metrics: StudentMetrics = {
+    neck_drop_ratio: smooth.neckDrop !== null ? Number(smooth.neckDrop.toFixed(3)) : null,
+    shoulder_tilt_deg: smooth.shoulderTilt !== null ? Number(smooth.shoulderTilt.toFixed(1)) : null,
+    torso_lean_deg: smooth.torsoLean !== null ? Number(smooth.torsoLean.toFixed(1)) : null,
+    head_angle_deg: smooth.headAngle !== null ? Number(smooth.headAngle.toFixed(1)) : null,
+  };
 
   const issues: { status: PostureStatus; reason: string; penalty: number }[] = [];
 
-  if (metrics.neck_drop_ratio !== null && metrics.neck_drop_ratio < cfg.neckDropMin) {
-    const deficit = cfg.neckDropMin - metrics.neck_drop_ratio;
+  if (smooth.neckDrop !== null && smooth.neckDrop < neckThresh) {
+    const deficit = neckThresh - smooth.neckDrop;
     issues.push({
       status: 'slouching',
       reason: 'Forward slouch / head dropped',
-      penalty: Math.min(55, Math.round(25 + deficit * 120)),
+      penalty: Math.min(55, Math.round(25 + deficit * 130)),
     });
   }
 
-  if (metrics.head_angle_deg !== null && metrics.head_angle_deg > cfg.headAngleMax) {
-    const excess = metrics.head_angle_deg - cfg.headAngleMax;
+  if (smooth.headAngle !== null && smooth.headAngle > headThresh) {
+    const excess = smooth.headAngle - headThresh;
     issues.push({
       status: 'slouching',
       reason: 'Head leaning forward',
@@ -169,8 +435,8 @@ function classifyLandmarks(
     });
   }
 
-  if (metrics.torso_lean_deg !== null && metrics.torso_lean_deg > cfg.torsoLeanMax) {
-    const excess = metrics.torso_lean_deg - cfg.torsoLeanMax;
+  if (smooth.torsoLean !== null && smooth.torsoLean > leanThresh) {
+    const excess = smooth.torsoLean - leanThresh;
     issues.push({
       status: 'bending',
       reason: 'Torso bending forward',
@@ -178,8 +444,8 @@ function classifyLandmarks(
     });
   }
 
-  if (metrics.shoulder_tilt_deg !== null && metrics.shoulder_tilt_deg > cfg.shoulderTiltMax) {
-    const excess = metrics.shoulder_tilt_deg - cfg.shoulderTiltMax;
+  if (smooth.shoulderTilt !== null && smooth.shoulderTilt > tiltThresh) {
+    const excess = smooth.shoulderTilt - tiltThresh;
     issues.push({
       status: 'bending',
       reason: 'Bending sideways',
@@ -189,9 +455,14 @@ function classifyLandmarks(
 
   if (issues.length === 0) {
     let score = 96;
-    if (metrics.shoulder_tilt_deg !== null) score -= Math.min(10, Math.round(metrics.shoulder_tilt_deg * 0.6));
-    if (metrics.torso_lean_deg !== null) score -= Math.min(10, Math.round(metrics.torso_lean_deg * 0.4));
-    return { status: 'good', reason: 'Upright posture', score: Math.max(78, Math.min(100, score)), metrics };
+    if (smooth.shoulderTilt !== null) score -= Math.min(10, Math.round(smooth.shoulderTilt * 0.5));
+    if (smooth.torsoLean !== null) score -= Math.min(10, Math.round(smooth.torsoLean * 0.35));
+    return {
+      status: 'good',
+      reason: 'Upright posture',
+      score: Math.max(80, Math.min(100, score)),
+      metrics,
+    };
   }
 
   issues.sort((a, b) => b.penalty - a.penalty);
@@ -205,6 +476,13 @@ class BrowserPoseTracker {
   private landmarker: PoseLandmarker | null = null;
   private initPromise: Promise<PoseLandmarker> | null = null;
   private lastTimestamp = -1;
+  private tracks: TrackedStudentState[] = [];
+  private nextTrackId = 1;
+
+  reset(): void {
+    this.tracks = [];
+    this.nextTrackId = 1;
+  }
 
   async init(): Promise<PoseLandmarker> {
     if (this.landmarker) return this.landmarker;
@@ -212,30 +490,22 @@ class BrowserPoseTracker {
 
     this.initPromise = (async () => {
       const vision = await FilesetResolver.forVisionTasks(WASM_CDN);
+      const options = {
+        runningMode: 'VIDEO' as const,
+        numPoses: 40,
+        minPoseDetectionConfidence: 0.62,
+        minPosePresenceConfidence: 0.62,
+        minTrackingConfidence: 0.60,
+      };
       try {
         this.landmarker = await PoseLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: MODEL_URL,
-            delegate: 'GPU',
-          },
-          runningMode: 'VIDEO',
-          numPoses: 40,
-          minPoseDetectionConfidence: 0.35,
-          minPosePresenceConfidence: 0.35,
-          minTrackingConfidence: 0.35,
+          baseOptions: { modelAssetPath: MODEL_URL, delegate: 'GPU' },
+          ...options,
         });
       } catch {
-        // Fallback to CPU delegate if WebGL GPU is unavailable
         this.landmarker = await PoseLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: MODEL_URL,
-            delegate: 'CPU',
-          },
-          runningMode: 'VIDEO',
-          numPoses: 40,
-          minPoseDetectionConfidence: 0.35,
-          minPosePresenceConfidence: 0.35,
-          minTrackingConfidence: 0.35,
+          baseOptions: { modelAssetPath: MODEL_URL, delegate: 'CPU' },
+          ...options,
         });
       }
       return this.landmarker;
@@ -258,67 +528,190 @@ class BrowserPoseTracker {
     const aspectRatio = video.videoWidth / Math.max(1, video.videoHeight);
     const rawPoses: NormalizedLandmark[][] = result.landmarks || [];
 
-    const students: StudentPosture[] = rawPoses.map((pose, idx) => {
-      const keypoints: [number, number, number][] = MP_TO_COCO.map((mpIdx) => {
-        const lm = pose[mpIdx];
-        if (!lm) return [0, 0, 0];
+    // Step 1: Filter out ghost detections (hair, clothes, chairs) and deduplicate overlaps
+    const validDetections: RawDetection[] = [];
+    for (const pose of rawPoses) {
+      const det = parseValidDetection(pose);
+      if (det) validDetections.push(det);
+    }
+    const cleanDetections = deduplicateDetections(validDetections);
+
+    // Step 2: Match detections to persistent student tracks using shoulder-center proximity
+    const matchedTrackIndices = new Set<number>();
+    const matchedDetIndices = new Set<number>();
+
+    const pairs: { trackIdx: number; detIdx: number; dist: number }[] = [];
+    for (let ti = 0; ti < this.tracks.length; ti++) {
+      const tr = this.tracks[ti];
+      for (let di = 0; di < cleanDetections.length; di++) {
+        const det = cleanDetections[di];
+        const dist = Math.hypot(
+          tr.shoulderCenter[0] - det.shoulderCenter[0],
+          tr.shoulderCenter[1] - det.shoulderCenter[1]
+        );
+        const maxDist = Math.max(0.14, Math.max(tr.shoulderWidth, det.shoulderWidth) * 1.4);
+        if (dist <= maxDist) {
+          pairs.push({ trackIdx: ti, detIdx: di, dist });
+        }
+      }
+    }
+    pairs.sort((a, b) => a.dist - b.dist);
+
+    for (const p of pairs) {
+      if (matchedTrackIndices.has(p.trackIdx) || matchedDetIndices.has(p.detIdx)) continue;
+      matchedTrackIndices.add(p.trackIdx);
+      matchedDetIndices.add(p.detIdx);
+
+      const tr = this.tracks[p.trackIdx];
+      const det = cleanDetections[p.detIdx];
+
+      // Smooth keypoints with EMA
+      tr.keypoints = tr.keypoints.map((prev, i) => {
+        const next = det.keypoints[i];
+        if (next[2] < 0.45) return [0, 0, 0];
+        if (prev[2] < 0.45) return next;
         return [
-          Number(Math.max(0, Math.min(1, lm.x)).toFixed(4)),
-          Number(Math.max(0, Math.min(1, lm.y)).toFixed(4)),
-          Number((lm.visibility ?? 0.9).toFixed(3)),
+          Number((prev[0] + EMA_KP_ALPHA * (next[0] - prev[0])).toFixed(4)),
+          Number((prev[1] + EMA_KP_ALPHA * (next[1] - prev[1])).toFixed(4)),
+          Number((prev[2] + EMA_KP_ALPHA * (next[2] - prev[2])).toFixed(3)),
         ];
       });
 
-      // Compute tight bounding box around visible landmarks
-      let minX = 1;
-      let minY = 1;
-      let maxX = 0;
-      let maxY = 0;
-      for (const kp of keypoints) {
-        if (kp[2] < 0.25) continue;
-        if (kp[0] < minX) minX = kp[0];
-        if (kp[1] < minY) minY = kp[1];
-        if (kp[0] > maxX) maxX = kp[0];
-        if (kp[1] > maxY) maxY = kp[1];
-      }
-      const padX = Math.max(0.03, (maxX - minX) * 0.18);
-      const padY = Math.max(0.04, (maxY - minY) * 0.14);
-      const bbox: [number, number, number, number] = [
-        Number(Math.max(0, minX - padX).toFixed(4)),
-        Number(Math.max(0, minY - padY).toFixed(4)),
-        Number(Math.min(1, maxX + padX).toFixed(4)),
-        Number(Math.min(1, maxY + padY).toFixed(4)),
+      // Smooth bounding box
+      tr.bbox = [
+        Number((tr.bbox[0] + EMA_KP_ALPHA * (det.bbox[0] - tr.bbox[0])).toFixed(4)),
+        Number((tr.bbox[1] + EMA_KP_ALPHA * (det.bbox[1] - tr.bbox[1])).toFixed(4)),
+        Number((tr.bbox[2] + EMA_KP_ALPHA * (det.bbox[2] - tr.bbox[2])).toFixed(4)),
+        Number((tr.bbox[3] + EMA_KP_ALPHA * (det.bbox[3] - tr.bbox[3])).toFixed(4)),
       ];
+      tr.shoulderCenter = det.shoulderCenter;
+      tr.shoulderWidth = det.shoulderWidth;
+      tr.seenFrames += 1;
+      tr.missedFrames = 0;
 
-      const { status, reason, score, metrics } = classifyLandmarks(
-        keypoints,
-        aspectRatio,
-        sensitivity
+      // Update smoothed posture metrics
+      const rawM = extractRawMetrics(tr.keypoints, aspectRatio, det.hipsInFrame);
+      tr.smoothMetrics.neckDrop = ema(tr.smoothMetrics.neckDrop, rawM.neckDrop, EMA_METRIC_ALPHA);
+      tr.smoothMetrics.shoulderTilt = ema(
+        tr.smoothMetrics.shoulderTilt,
+        rawM.shoulderTilt,
+        EMA_METRIC_ALPHA
+      );
+      tr.smoothMetrics.torsoLean = det.hipsInFrame
+        ? ema(tr.smoothMetrics.torsoLean, rawM.torsoLean, EMA_METRIC_ALPHA)
+        : null;
+      tr.smoothMetrics.headAngle = ema(
+        tr.smoothMetrics.headAngle,
+        rawM.headAngle,
+        EMA_METRIC_ALPHA
       );
 
+      // Hysteresis + temporal debounce so status NEVER flickers green/orange/red
+      const evalRes = classifyWithHysteresis(tr.smoothMetrics, tr.confirmedStatus, sensitivity);
+      if (evalRes.status === tr.confirmedStatus) {
+        tr.pendingStatus = tr.confirmedStatus;
+        tr.pendingFrames = 0;
+        tr.confirmedReason = evalRes.reason;
+        tr.confirmedScore = evalRes.score;
+      } else {
+        if (evalRes.status === tr.pendingStatus) {
+          tr.pendingFrames += 1;
+        } else {
+          tr.pendingStatus = evalRes.status;
+          tr.pendingFrames = 1;
+        }
+
+        const requiredFrames =
+          evalRes.status === 'good'
+            ? CONFIRM_GOOD_FRAMES
+            : tr.confirmedStatus === 'good'
+            ? CONFIRM_BAD_FRAMES
+            : CONFIRM_SWITCH_FRAMES;
+
+        if (tr.pendingFrames >= requiredFrames) {
+          tr.confirmedStatus = evalRes.status;
+          tr.confirmedReason = evalRes.reason;
+          tr.confirmedScore = evalRes.score;
+          tr.pendingFrames = 0;
+        }
+      }
+    }
+
+    // Increment missed counter for unmatched tracks and drop stale ones
+    for (let ti = 0; ti < this.tracks.length; ti++) {
+      if (!matchedTrackIndices.has(ti)) {
+        this.tracks[ti].missedFrames += 1;
+      }
+    }
+    this.tracks = this.tracks.filter((tr) => tr.missedFrames <= MAX_MISSED_FRAMES);
+
+    // Create new tracks for newly appeared students
+    for (let di = 0; di < cleanDetections.length; di++) {
+      if (matchedDetIndices.has(di)) continue;
+      const det = cleanDetections[di];
+      const rawM = extractRawMetrics(det.keypoints, aspectRatio, det.hipsInFrame);
+      this.tracks.push({
+        trackId: this.nextTrackId++,
+        keypoints: det.keypoints,
+        bbox: det.bbox,
+        shoulderCenter: det.shoulderCenter,
+        shoulderWidth: det.shoulderWidth,
+        smoothMetrics: {
+          neckDrop: rawM.neckDrop,
+          shoulderTilt: rawM.shoulderTilt,
+          torsoLean: det.hipsInFrame ? rawM.torsoLean : null,
+          headAngle: rawM.headAngle,
+        },
+        confirmedStatus: 'good',
+        confirmedReason: 'Upright posture',
+        confirmedScore: 94,
+        pendingStatus: 'good',
+        pendingFrames: 0,
+        seenFrames: 1,
+        missedFrames: 0,
+      });
+    }
+
+    // Only emit confirmed students (seen for >= MIN_SEEN_FRAMES to eliminate 1-frame ghosts)
+    const activeTracks = this.tracks
+      .filter((tr) => tr.seenFrames >= MIN_SEEN_FRAMES)
+      .sort((a, b) => (a.bbox[0] + a.bbox[2]) / 2 - (b.bbox[0] + b.bbox[2]) / 2);
+
+    const students: StudentPosture[] = activeTracks.map((tr, idx) => {
       const message =
-        status === 'slouching'
+        tr.confirmedStatus === 'slouching'
           ? 'Please sit straight! Slouching detected.'
-          : status === 'bending'
+          : tr.confirmedStatus === 'bending'
           ? 'Please sit straight! Bending detected.'
           : 'Good posture';
 
       return {
         id: idx + 1,
-        status,
+        status: tr.confirmedStatus,
         message,
-        reason,
-        score,
-        bbox,
-        keypoints,
-        metrics,
+        reason: tr.confirmedReason,
+        score: tr.confirmedScore,
+        bbox: tr.bbox,
+        keypoints: tr.keypoints,
+        metrics: {
+          neck_drop_ratio:
+            tr.smoothMetrics.neckDrop !== null
+              ? Number(tr.smoothMetrics.neckDrop.toFixed(3))
+              : null,
+          shoulder_tilt_deg:
+            tr.smoothMetrics.shoulderTilt !== null
+              ? Number(tr.smoothMetrics.shoulderTilt.toFixed(1))
+              : null,
+          torso_lean_deg:
+            tr.smoothMetrics.torsoLean !== null
+              ? Number(tr.smoothMetrics.torsoLean.toFixed(1))
+              : null,
+          head_angle_deg:
+            tr.smoothMetrics.headAngle !== null
+              ? Number(tr.smoothMetrics.headAngle.toFixed(1))
+              : null,
+        },
       };
-    });
-
-    // Sort left-to-right and assign stable classroom seat numbers
-    students.sort((a, b) => (a.bbox[0] + a.bbox[2]) / 2 - (b.bbox[0] + b.bbox[2]) / 2);
-    students.forEach((s, i) => {
-      s.id = i + 1;
     });
 
     const total = students.length;

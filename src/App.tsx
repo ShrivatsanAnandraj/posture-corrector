@@ -233,6 +233,7 @@ export default function App() {
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    browserPoseTracker.reset();
     setCameraActive(false);
     setStudents([]);
     setSummary(EMPTY_SUMMARY);
