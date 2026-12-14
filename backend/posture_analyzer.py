@@ -42,41 +42,51 @@ RIGHT_HIP = 12
 
 SENSITIVITY_PRESETS: Dict[str, Dict[str, float]] = {
     "relaxed": {
-        "neck_drop_enter": 0.22,
-        "neck_drop_exit": 0.27,
-        "shoulder_tilt_enter": 18.0,
-        "shoulder_tilt_exit": 13.5,
-        "torso_lean_enter": 25.0,
-        "torso_lean_exit": 19.0,
-        "head_angle_enter": 32.0,
-        "head_angle_exit": 25.0,
+        "neck_drop_enter": 0.28,
+        "neck_drop_exit": 0.33,
+        "shoulder_tilt_enter": 14.0,
+        "shoulder_tilt_exit": 10.5,
+        "head_roll_enter": 19.0,
+        "head_roll_exit": 14.0,
+        "torso_lean_enter": 20.0,
+        "torso_lean_exit": 15.0,
+        "head_angle_enter": 24.0,
+        "head_angle_exit": 18.0,
+        "confirm_bad_frames": 6,
+        "confirm_good_frames": 4,
     },
     "balanced": {
-        "neck_drop_enter": 0.29,
-        "neck_drop_exit": 0.34,
-        "shoulder_tilt_enter": 13.5,
-        "shoulder_tilt_exit": 9.5,
-        "torso_lean_enter": 19.0,
-        "torso_lean_exit": 14.0,
-        "head_angle_enter": 25.0,
-        "head_angle_exit": 19.0,
+        "neck_drop_enter": 0.36,
+        "neck_drop_exit": 0.40,
+        "shoulder_tilt_enter": 9.0,
+        "shoulder_tilt_exit": 6.5,
+        "head_roll_enter": 13.0,
+        "head_roll_exit": 9.0,
+        "torso_lean_enter": 14.0,
+        "torso_lean_exit": 10.0,
+        "head_angle_enter": 17.0,
+        "head_angle_exit": 12.5,
+        "confirm_bad_frames": 4,
+        "confirm_good_frames": 3,
     },
     "strict": {
-        "neck_drop_enter": 0.36,
-        "neck_drop_exit": 0.41,
-        "shoulder_tilt_enter": 10.0,
-        "shoulder_tilt_exit": 7.0,
-        "torso_lean_enter": 14.5,
-        "torso_lean_exit": 10.5,
-        "head_angle_enter": 20.0,
-        "head_angle_exit": 15.0,
+        "neck_drop_enter": 0.44,
+        "neck_drop_exit": 0.47,
+        "shoulder_tilt_enter": 5.5,
+        "shoulder_tilt_exit": 3.5,
+        "head_roll_enter": 8.0,
+        "head_roll_exit": 5.0,
+        "torso_lean_enter": 9.0,
+        "torso_lean_exit": 6.0,
+        "head_angle_enter": 11.0,
+        "head_angle_exit": 7.5,
+        "confirm_bad_frames": 3,
+        "confirm_good_frames": 3,
     },
 }
 
-EMA_ALPHA = 0.28
-CONFIRM_BAD_FRAMES = 5
-CONFIRM_GOOD_FRAMES = 3
-CONFIRM_SWITCH_FRAMES = 6
+EMA_ALPHA = 0.40
+CONFIRM_SWITCH_FRAMES = 5
 MIN_SEEN_FRAMES = 2
 
 
@@ -84,6 +94,7 @@ MIN_SEEN_FRAMES = 2
 class _TrackMemory:
     neck_drop: Optional[float] = None
     shoulder_tilt: Optional[float] = None
+    head_roll: Optional[float] = None
     torso_lean: Optional[float] = None
     head_angle: Optional[float] = None
     confirmed_status: str = "good"
@@ -195,11 +206,14 @@ class MultiPersonPostureAnalyzer:
         has_rh = self._kp_valid(kps, RIGHT_HIP, 0.60)
         has_le = self._kp_valid(kps, LEFT_EAR)
         has_re = self._kp_valid(kps, RIGHT_EAR)
+        has_leye = self._kp_valid(kps, LEFT_EYE)
+        has_reye = self._kp_valid(kps, RIGHT_EYE)
         has_nose = self._kp_valid(kps, NOSE)
 
         metrics: Dict[str, Optional[float]] = {
             "neck_drop_ratio": None,
             "shoulder_tilt_deg": None,
+            "head_roll_deg": None,
             "torso_lean_deg": None,
             "head_angle_deg": None,
         }
@@ -225,6 +239,17 @@ class MultiPersonPostureAnalyzer:
             sh_x = float(kps[idx, 0])
             sh_y = float(kps[idx, 1])
             sh_width = 0.0
+
+        if has_leye and has_reye:
+            dx_eye = abs(float(kps[RIGHT_EYE, 0] - kps[LEFT_EYE, 0]))
+            dy_eye = abs(float(kps[RIGHT_EYE, 1] - kps[LEFT_EYE, 1]))
+            if dx_eye > 4.0:
+                metrics["head_roll_deg"] = math.degrees(math.atan2(dy_eye, dx_eye))
+        elif has_le and has_re:
+            dx_ear = abs(float(kps[RIGHT_EAR, 0] - kps[LEFT_EAR, 0]))
+            dy_ear = abs(float(kps[RIGHT_EAR, 1] - kps[LEFT_EAR, 1]))
+            if dx_ear > 6.0:
+                metrics["head_roll_deg"] = math.degrees(math.atan2(dy_ear, dx_ear))
 
         head_x: Optional[float] = None
         head_y: Optional[float] = None
@@ -269,6 +294,7 @@ class MultiPersonPostureAnalyzer:
 
         neck_thresh = cfg["neck_drop_exit"] if is_bad else cfg["neck_drop_enter"]
         tilt_thresh = cfg["shoulder_tilt_exit"] if is_bad else cfg["shoulder_tilt_enter"]
+        roll_thresh = cfg["head_roll_exit"] if is_bad else cfg["head_roll_enter"]
         lean_thresh = cfg["torso_lean_exit"] if is_bad else cfg["torso_lean_enter"]
         head_thresh = cfg["head_angle_exit"] if is_bad else cfg["head_angle_enter"]
 
@@ -292,7 +318,12 @@ class MultiPersonPostureAnalyzer:
         shoulder_tilt = metrics["shoulder_tilt_deg"]
         if shoulder_tilt is not None and shoulder_tilt > tilt_thresh:
             excess = shoulder_tilt - tilt_thresh
-            issues.append(("bending", "Bending sideways", min(45, int(20 + excess * 1.6))))
+            issues.append(("bending", "Bending sideways", min(48, int(22 + excess * 2.0))))
+
+        head_roll = metrics.get("head_roll_deg")
+        if head_roll is not None and head_roll > roll_thresh:
+            excess = head_roll - roll_thresh
+            issues.append(("bending", "Head tilted sideways", min(42, int(20 + excess * 1.8))))
 
         if not issues:
             score = 96
@@ -387,6 +418,7 @@ class MultiPersonPostureAnalyzer:
                     raw_metrics = self.extract_metrics(person_kps, frame_height=height)
                     mem.neck_drop = _ema(mem.neck_drop, raw_metrics["neck_drop_ratio"])
                     mem.shoulder_tilt = _ema(mem.shoulder_tilt, raw_metrics["shoulder_tilt_deg"])
+                    mem.head_roll = _ema(mem.head_roll, raw_metrics["head_roll_deg"])
                     mem.torso_lean = (
                         _ema(mem.torso_lean, raw_metrics["torso_lean_deg"])
                         if raw_metrics["torso_lean_deg"] is not None
@@ -397,10 +429,12 @@ class MultiPersonPostureAnalyzer:
                     smooth_metrics = {
                         "neck_drop_ratio": mem.neck_drop,
                         "shoulder_tilt_deg": mem.shoulder_tilt,
+                        "head_roll_deg": mem.head_roll,
                         "torso_lean_deg": mem.torso_lean,
                         "head_angle_deg": mem.head_angle,
                     }
 
+                    preset_cfg = SENSITIVITY_PRESETS.get(sensitivity, SENSITIVITY_PRESETS["balanced"])
                     eval_status, eval_reason, eval_score = self.classify_metrics(
                         smooth_metrics,
                         sensitivity=sensitivity,
@@ -420,9 +454,9 @@ class MultiPersonPostureAnalyzer:
                             mem.pending_frames = 1
 
                         required = (
-                            CONFIRM_GOOD_FRAMES
+                            int(preset_cfg["confirm_good_frames"])
                             if eval_status == "good"
-                            else CONFIRM_BAD_FRAMES
+                            else int(preset_cfg["confirm_bad_frames"])
                             if mem.confirmed_status == "good"
                             else CONFIRM_SWITCH_FRAMES
                         )

@@ -40,41 +40,57 @@ const SENSITIVITY_PRESETS: Record<
     neckDropExit: number;
     shoulderTiltEnter: number;
     shoulderTiltExit: number;
+    headRollEnter: number;
+    headRollExit: number;
     torsoLeanEnter: number;
     torsoLeanExit: number;
     headAngleEnter: number;
     headAngleExit: number;
+    confirmBadFrames: number;
+    confirmGoodFrames: number;
   }
 > = {
   relaxed: {
-    neckDropEnter: 0.22,
-    neckDropExit: 0.27,
-    shoulderTiltEnter: 18.0,
-    shoulderTiltExit: 13.5,
-    torsoLeanEnter: 25.0,
-    torsoLeanExit: 19.0,
-    headAngleEnter: 32.0,
-    headAngleExit: 25.0,
+    neckDropEnter: 0.28,
+    neckDropExit: 0.33,
+    shoulderTiltEnter: 14.0,
+    shoulderTiltExit: 10.5,
+    headRollEnter: 19.0,
+    headRollExit: 14.0,
+    torsoLeanEnter: 20.0,
+    torsoLeanExit: 15.0,
+    headAngleEnter: 24.0,
+    headAngleExit: 18.0,
+    confirmBadFrames: 6,
+    confirmGoodFrames: 4,
   },
   balanced: {
-    neckDropEnter: 0.29,
-    neckDropExit: 0.34,
-    shoulderTiltEnter: 13.5,
-    shoulderTiltExit: 9.5,
-    torsoLeanEnter: 19.0,
-    torsoLeanExit: 14.0,
-    headAngleEnter: 25.0,
-    headAngleExit: 19.0,
+    neckDropEnter: 0.36,
+    neckDropExit: 0.40,
+    shoulderTiltEnter: 9.0,
+    shoulderTiltExit: 6.5,
+    headRollEnter: 13.0,
+    headRollExit: 9.0,
+    torsoLeanEnter: 14.0,
+    torsoLeanExit: 10.0,
+    headAngleEnter: 17.0,
+    headAngleExit: 12.5,
+    confirmBadFrames: 4,
+    confirmGoodFrames: 3,
   },
   strict: {
-    neckDropEnter: 0.36,
-    neckDropExit: 0.41,
-    shoulderTiltEnter: 10.0,
-    shoulderTiltExit: 7.0,
-    torsoLeanEnter: 14.5,
-    torsoLeanExit: 10.5,
-    headAngleEnter: 20.0,
-    headAngleExit: 15.0,
+    neckDropEnter: 0.44,
+    neckDropExit: 0.47,
+    shoulderTiltEnter: 5.5,
+    shoulderTiltExit: 3.5,
+    headRollEnter: 8.0,
+    headRollExit: 5.0,
+    torsoLeanEnter: 9.0,
+    torsoLeanExit: 6.0,
+    headAngleEnter: 11.0,
+    headAngleExit: 7.5,
+    confirmBadFrames: 3,
+    confirmGoodFrames: 3,
   },
 };
 
@@ -96,6 +112,7 @@ interface TrackedStudentState {
   smoothMetrics: {
     neckDrop: number | null;
     shoulderTilt: number | null;
+    headRoll: number | null;
     torsoLean: number | null;
     headAngle: number | null;
   };
@@ -108,11 +125,9 @@ interface TrackedStudentState {
   missedFrames: number;
 }
 
-const EMA_KP_ALPHA = 0.35;       // Smooths keypoint jitter while staying responsive
-const EMA_METRIC_ALPHA = 0.28;   // Smooths posture angles/ratios before classification
-const CONFIRM_BAD_FRAMES = 6;    // ~0.6s sustained slouch/bend before alerting
-const CONFIRM_GOOD_FRAMES = 4;   // ~0.4s upright to clear alert cleanly
-const CONFIRM_SWITCH_FRAMES = 7; // Prevents orange <-> red flicker
+const EMA_KP_ALPHA = 0.42;       // Smooths keypoint jitter while staying snappy
+const EMA_METRIC_ALPHA = 0.40;   // Responsive metric smoothing
+const CONFIRM_SWITCH_FRAMES = 5; // Prevents orange <-> red flicker
 const MIN_SEEN_FRAMES = 3;       // Must appear in 3 consecutive frames to count as a real student
 const MAX_MISSED_FRAMES = 4;     // Grace period so a student doesn't blink out for 1 frame
 
@@ -312,6 +327,7 @@ function extractRawMetrics(
 ): {
   neckDrop: number | null;
   shoulderTilt: number | null;
+  headRoll: number | null;
   torsoLean: number | null;
   headAngle: number | null;
 } {
@@ -327,15 +343,18 @@ function extractRawMetrics(
   const hasRh = hipsInFrame && valid(12, 0.62);
   const hasLe = valid(3);
   const hasRe = valid(4);
+  const hasLEye = valid(1);
+  const hasREye = valid(2);
   const hasNose = valid(0);
 
   let neckDrop: number | null = null;
   let shoulderTilt: number | null = null;
+  let headRoll: number | null = null;
   let torsoLean: number | null = null;
   let headAngle: number | null = null;
 
   if (!hasLs && !hasRs) {
-    return { neckDrop, shoulderTilt, torsoLean, headAngle };
+    return { neckDrop, shoulderTilt, headRoll, torsoLean, headAngle };
   }
 
   let shX: number;
@@ -355,6 +374,21 @@ function extractRawMetrics(
     const idx = hasLs ? 5 : 6;
     shX = px(idx);
     shY = py(idx);
+  }
+
+  // Head lateral roll (tilting head left/right): use eyes first (sharpest), fallback to ears
+  if (hasLEye && hasREye) {
+    const dxEye = Math.abs(px(2) - px(1));
+    const dyEye = Math.abs(py(2) - py(1));
+    if (dxEye > 0.01) {
+      headRoll = (Math.atan2(dyEye, dxEye) * 180) / Math.PI;
+    }
+  } else if (hasLe && hasRe) {
+    const dxEar = Math.abs(px(4) - px(3));
+    const dyEar = Math.abs(py(4) - py(3));
+    if (dxEar > 0.015) {
+      headRoll = (Math.atan2(dyEar, dxEar) * 180) / Math.PI;
+    }
   }
 
   // Head anchor: prefer midpoint of ears (most stable when turning head slightly), fallback to nose
@@ -388,7 +422,7 @@ function extractRawMetrics(
     }
   }
 
-  return { neckDrop, shoulderTilt, torsoLean, headAngle };
+  return { neckDrop, shoulderTilt, headRoll, torsoLean, headAngle };
 }
 
 /**
@@ -405,6 +439,7 @@ function classifyWithHysteresis(
 
   const neckThresh = isBad ? cfg.neckDropExit : cfg.neckDropEnter;
   const tiltThresh = isBad ? cfg.shoulderTiltExit : cfg.shoulderTiltEnter;
+  const rollThresh = isBad ? cfg.headRollExit : cfg.headRollEnter;
   const leanThresh = isBad ? cfg.torsoLeanExit : cfg.torsoLeanEnter;
   const headThresh = isBad ? cfg.headAngleExit : cfg.headAngleEnter;
 
@@ -449,7 +484,16 @@ function classifyWithHysteresis(
     issues.push({
       status: 'bending',
       reason: 'Bending sideways',
-      penalty: Math.min(45, Math.round(20 + excess * 1.6)),
+      penalty: Math.min(48, Math.round(22 + excess * 2.0)),
+    });
+  }
+
+  if (smooth.headRoll !== null && smooth.headRoll > rollThresh) {
+    const excess = smooth.headRoll - rollThresh;
+    issues.push({
+      status: 'bending',
+      reason: 'Head tilted sideways',
+      penalty: Math.min(42, Math.round(20 + excess * 1.8)),
     });
   }
 
@@ -597,6 +641,7 @@ class BrowserPoseTracker {
         rawM.shoulderTilt,
         EMA_METRIC_ALPHA
       );
+      tr.smoothMetrics.headRoll = ema(tr.smoothMetrics.headRoll, rawM.headRoll, EMA_METRIC_ALPHA);
       tr.smoothMetrics.torsoLean = det.hipsInFrame
         ? ema(tr.smoothMetrics.torsoLean, rawM.torsoLean, EMA_METRIC_ALPHA)
         : null;
@@ -606,7 +651,8 @@ class BrowserPoseTracker {
         EMA_METRIC_ALPHA
       );
 
-      // Hysteresis + temporal debounce so status NEVER flickers green/orange/red
+      // Hysteresis + sensitivity-aware debounce so status is accurate and flicker-free
+      const preset = SENSITIVITY_PRESETS[sensitivity];
       const evalRes = classifyWithHysteresis(tr.smoothMetrics, tr.confirmedStatus, sensitivity);
       if (evalRes.status === tr.confirmedStatus) {
         tr.pendingStatus = tr.confirmedStatus;
@@ -623,9 +669,9 @@ class BrowserPoseTracker {
 
         const requiredFrames =
           evalRes.status === 'good'
-            ? CONFIRM_GOOD_FRAMES
+            ? preset.confirmGoodFrames
             : tr.confirmedStatus === 'good'
-            ? CONFIRM_BAD_FRAMES
+            ? preset.confirmBadFrames
             : CONFIRM_SWITCH_FRAMES;
 
         if (tr.pendingFrames >= requiredFrames) {
@@ -659,6 +705,7 @@ class BrowserPoseTracker {
         smoothMetrics: {
           neckDrop: rawM.neckDrop,
           shoulderTilt: rawM.shoulderTilt,
+          headRoll: rawM.headRoll,
           torsoLean: det.hipsInFrame ? rawM.torsoLean : null,
           headAngle: rawM.headAngle,
         },
